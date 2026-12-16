@@ -161,4 +161,31 @@ public final class PyramidTools {
 		ij.Macro.setOptions(options.replaceFirst("(^|\\s)" + java.util.regex.Pattern.quote(key) + "(?=\\s|$)",
 				"$1" + java.util.regex.Matcher.quoteReplacement("level=[" + labels.get(l) + "]")));
 	}
+
+	/**
+	 * Macros: a choice may be given by the beginning of its label (e.g. "source=[Full resolution]"
+	 * for "Full resolution (pyramid level 0)"). Replaces it by the whole label in the macro options of
+	 * this thread, if exactly one label starts with it. Call before creating the dialog.
+	 */
+	public static void choiceOption(String key, String[] labels) {
+
+		String options = ij.Macro.getOptions();
+		if(options == null)
+			return;
+		String v = ij.Macro.getValue(options, key, null);
+		if(v == null || java.util.Arrays.asList(labels).contains(v))
+			return;
+		String match = null;
+		for(String l : labels)
+			if(l.toLowerCase(java.util.Locale.ROOT).startsWith(v.toLowerCase(java.util.Locale.ROOT))) {
+				if(match != null)
+					return; // ambiguous
+				match = l;
+			}
+		if(match == null)
+			return;
+		String old = options.contains(key + "=[") ? key + "=[" + v + "]" : key + "=" + v;
+		ij.Macro.setOptions(options.replaceFirst("(^|\\s)" + java.util.regex.Pattern.quote(old) + "(?=\\s|$)",
+				"$1" + java.util.regex.Matcher.quoteReplacement(key + "=[" + match + "]")));
+	}
 }

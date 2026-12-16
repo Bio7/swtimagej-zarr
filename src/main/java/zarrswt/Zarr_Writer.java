@@ -43,7 +43,7 @@ import ij.process.LUT;
  * the pyramid view) can be written from its full resolution, block by block (a conversion
  * without loading the image).
  * <p>
- * Macro: {@code run("OME-Zarr Pyramid...", "save=/data/image.ome.zarr source=[Full resolution] chunk=512 open");}
+ * Macro: {@code run("OME-Zarr Pyramid...", "save=/data/image.ome.zarr source=[Full resolution (pyramid level 0)] chunk=512 open (or the beginning of a choice: source=[Full resolution])");}
  * or {@code call("zarrswt.Zarr_Writer.save", path, "full"|"image", "512", "false");}
  */
 public class Zarr_Writer implements PlugIn {
@@ -65,6 +65,7 @@ public class Zarr_Writer implements PlugIn {
 		String path = sd.getDirectory() + sd.getFileName();
 		if(!path.endsWith(".zarr"))
 			path += ".zarr";
+		PyramidTools.choiceOption("source", SOURCES);
 		GenericDialog gd = new GenericDialog("OME-Zarr Pyramid");
 		if(view != null)
 			gd.addChoice("Source:", SOURCES, SOURCES[0]);

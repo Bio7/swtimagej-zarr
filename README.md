@@ -140,6 +140,41 @@ The pyramid view works as for Zarr (see `TiledPyramid` and `PyramidView`).
 Macro: `call("tiffswt.Tiff_Pyramid_Reader.open", "/data/slide.svs", "auto", "true");`
 (path, level, pyramid view).
 
+## Large FITS images (astronomy)
+
+**File > Import > Large FITS (local or URL)...** opens FITS images of any size, from a local file
+or an http(s) URL, with the pyramid view:
+- Uncompressed FITS, BITPIX 8, 16, 32, -32, -64; the first image HDU (the primary HDU or an
+  IMAGE extension); of a cube the first plane. Pixel types, orientation (FITS stores the bottom
+  row first) and 16-bit handling as ImageJ's FITS reader.
+- No stored pyramid is needed: level k is every 2^k-th row and column (nearest neighbour), read
+  directly from the file. A region at full resolution reads only its rows.
+- Calibration: the pixel size in arcsec from the WCS (CD matrix or CDELT), the value unit from
+  BUNIT. The display range is set from the 0.5 and 99.5 percentiles (stars would make the rest
+  black); the data are not changed. The header is in Image > Show Info.
+- URLs are read with HTTP range requests (several rows per request with multipart/byteranges,
+  8 requests in parallel); only the rows needed are transferred.
+- Measure, Analyze Particles and Process (Pyramid), Extract Region and Save As OME-Zarr work as
+  for the other pyramid images.
+- Not supported yet: tile-compressed FITS (fpack, `.fits.fz`; uncompress with funpack) and
+  gzip-compressed `.fits.gz` (gzip cannot be read in parts).
+
+Tested (`FitsCheck`, `RemoteFitsCheck`):
+- All BITPIX types, all levels equal to ImageJ's FITS reader (every 2^k-th pixel), an IMAGE
+  extension equal to astropy.
+- 40000 x 40000 float32 (6.4 GB, local, in the file cache): opened in 0.4 s; a 1024 x 1024 region
+  at full resolution in 0.14 s, equal to numpy; Measure (Pyramid) of 8192 x 8192 pixels at full
+  resolution equal to numpy (mean, standard deviation) in 0.5 s; Analyze Particles (Pyramid) of
+  the whole image at full resolution (1.6 gigapixels) in 5 s.
+  Save As OME-Zarr Pyramid of the full resolution in 8.5 s (6.7 GB); the OME-Zarr equals the FITS
+  (4 regions compared) – a way to make an astronomical image a Zarr pyramid.
+- Remote: the PHAST Hubble mosaic of M31 at MAST (part 1, F814W, 39476 x 42214, float64,
+  13.3 GB, CC BY 4.0, Chen et al. 2025): header in 1.2 s, a 512 x 512 tile at full resolution in
+  1.5 s, equal to an independent read in Python. The speed depends on the server: from here MAST
+  delivered about 1.5 MB/s, so the coarsest overview (every 128th row: about 100 MB) took 91 s.
+  An overview needs every n-th row of the whole width, so remote reading suits fast servers or
+  regions at full resolution; for repeated work, download the file.
+
 ## Analysing with all ImageJ functions: full or lower resolution
 
 A pyramid image is an ordinary ImageJ image (the level shown in the window) with the finer levels
@@ -284,6 +319,7 @@ run("Analyze Particles (Pyramid)...", "level=[0: 65536 x 65536] size=5-20000 cir
 - File > Import > Zarr (SWT)... – a `.zarr` folder.
 - File > Import > Zarr Zip (SWT)... – a zipped Zarr store.
 - File > Import > Zarr URL (SWT)... – an http(s) address.
+- File > Import > Large FITS (local or URL)... – FITS images of any size (astronomy), also over HTTP.
 - File > Import > Slide or Tiled TIFF (SVS, NDPI, OME-TIFF)... – whole-slide images (Aperio SVS, Hamamatsu NDPI) and tiled or pyramidal TIFF (OME-TIFF, BigTIFF).
 - Image > Extract Region from Pyramid... – a region of a finer level as an image.
 - Analyze > Analyze Particles (Pyramid)... – the particle analysis of a finer level, block by block.
