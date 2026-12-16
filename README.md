@@ -248,6 +248,12 @@ The AWS S3 SDK and the zarr-java command line tool are left out.
 
 ## Install
 
+From a release: unzip `swtimagej-zarr-<version>.zip` into the SWTImageJ folder (it contains
+`plugins/Zarr_Reader_SWT.jar` and the libraries in `plugins/jars`) and restart SWTImageJ. The
+plugin needs an SWTImageJ with the pyramid API (branch `pyramid-view`, until it is released).
+
+From a build:
+
 1. Copy `Zarr_Reader_SWT.jar` into the `plugins` folder of SWTImageJ.
 2. Copy the jars of `target/jars/` into `plugins/jars`.
 3. Restart SWTImageJ.
@@ -269,5 +275,12 @@ mvn package -Pinstall-into-swtimagej -Dswtimagej.plugins=/path/to/SWTImageJ/plug
 
 ## License
 
-Eclipse Public License 2.0 (see LICENSE), also the TIFF reader. zarr-java: MIT. Its libraries have their own licenses
-(Apache 2.0, BSD, MIT); the netCDF-Java `cdm-core` library has a BSD-3 style license.
+Eclipse Public License 2.0 (see LICENSE), also the TIFF reader. zarr-java and the libraries in
+`plugins/jars` have their own permissive licenses (MIT, Apache-2.0, BSD); see
+THIRD-PARTY-NOTICES.md. No library is under a copyleft license.
+
+## Release
+
+A tag `v<version>` (the version of pom.xml) builds the plugin against SWTImageJ (branch
+`pyramid-view`) with GitHub Actions and publishes a GitHub Release with the zip:
+`git tag v0.1.0 && git push origin v0.1.0`

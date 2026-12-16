@@ -6,12 +6,13 @@
 
 	<groupId>org.swtimagej.plugins</groupId>
 	<artifactId>swtimagej-zarr</artifactId>
-	<version>0.1.0-SNAPSHOT</version>
+	<version>0.1.0</version>
 	<packaging>jar</packaging>
 
 	<name>Zarr Reader (SWT)</name>
-	<description>Opens Zarr (v2, v3) and OME-Zarr images in SWTImageJ, as images or virtual stacks
-		of a chosen resolution level. Uses zarr-java (MIT).</description>
+	<description>OME-Zarr and whole-slide images (Aperio SVS, Hamamatsu NDPI, Philips TIFF, tiled TIFF,
+		OME-TIFF) in SWTImageJ: pyramid view, Save As OME-Zarr, and measurements, particle analysis and
+		macros on any resolution level, block by block. Uses zarr-java (MIT).</description>
 
 	<licenses>
 		<license>
