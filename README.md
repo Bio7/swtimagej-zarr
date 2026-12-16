@@ -140,6 +140,77 @@ The pyramid view works as for Zarr (see `TiledPyramid` and `PyramidView`).
 Macro: `call("tiffswt.Tiff_Pyramid_Reader.open", "/data/slide.svs", "auto", "true");`
 (path, level, pyramid view).
 
+## Analysing with all ImageJ functions: full or lower resolution
+
+A pyramid image is an ordinary ImageJ image (the level shown in the window) with the finer levels
+behind it. Choose the way by the resolution you need and the size of the region:
+
+| Goal | How | Limits |
+|---|---|---|
+| Overview, quick tests, whole tissue | all ImageJ commands on the image in the window | the resolution of the chosen level |
+| A finer level of the whole image | open it with the Level choice of the open dialog | memory, and 2^31 pixels per plane (about 46000 x 46000) |
+| A region at full resolution | selection, then Image > Extract Region from Pyramid (level 0), then any command | memory (RGB: 4 bytes per pixel) |
+| Measure or count at full resolution, whole image | Analyze > Measure (Pyramid), Analyze Particles (Pyramid) | none: block by block |
+| Filters or conversions at full resolution | Process > Process Pyramid with Macro: any macro, the result is a new pyramid | the macro must keep the image size |
+| Any other analysis at full resolution | a macro that extracts tiles (below) | objects on tile borders (see below) |
+
+**Lower resolution.** Every command, macro and plugin works on the image in the window. Pick the
+level when opening: the finest level that fits in memory gives the most detail. The calibration is
+that of the level, so areas and lengths are in real units and comparable between levels (e.g.
+µm, from the slide or OME metadata). Without "Pyramid view" the level opens as a plain image.
+Coarse levels are good for tissue detection, overview measurements and finding regions of
+interest; small objects (nuclei) need level 0 or 1.
+
+**A region at full resolution.** Draw a selection on the overview, run Image > Extract Region from Pyramid... with level 0 and use any ImageJ command on
+the new image. Its origin is that of the region, so measured positions (X, Y) are positions in
+the whole image.
+
+**The whole image at full resolution.** The pyramid commands read the level block by block, so
+the size of the image does not matter:
+- Measure (Pyramid) and Analyze Particles (Pyramid) give the same values as ImageJ on the whole
+  level; particles on block borders are counted once and whole. RGB slides are converted to
+  8-bit per block (gray, a color channel, hue, saturation or brightness).
+- Process Pyramid with Macro runs any macro on the blocks (filters, background subtraction,
+  color conversion, GPU commands) and writes a new pyramid, which can then be measured or
+  analysed the same way, e.g. convert to 8-bit, then Analyze Particles (Pyramid).
+
+**Your own analysis in tiles.** For anything else, a macro can extract the image tile by tile
+and run any commands on each tile. Example (tested with CMU-1.svs, 46000 x 32914 pixels: 108
+tiles of 4096 x 4096 in 18 s):
+```
+// the pyramid image (here the overview, 16 times smaller than level 0) is the current image
+setBatchMode(true);
+id = getImageID();
+f = 16;              // overview pixels -> level 0 pixels
+tile = 4096 / f;     // tiles of 4096 x 4096 pixels of level 0
+count = 0;
+for (y = 0; y < getHeight(); y += tile) {
+  for (x = 0; x < getWidth(); x += tile) {
+    selectImage(id);
+    makeRectangle(x, y, tile, tile);
+    run("Extract Region from Pyramid...", "level=0");
+    // any ImageJ commands on the full-resolution tile:
+    run("8-bit");
+    setThreshold(0, 120);
+    run("Analyze Particles...", "size=20-2000 display clear");
+    count += nResults;
+    close();
+  }
+}
+print(count + " particles");
+```
+- The factor `f` is the width of level 0 divided by the width of the image (see the level list
+  of the open dialog).
+- Objects on tile borders are cut in two and counted twice. For counts and particle
+  measurements use Analyze Particles (Pyramid), which handles the borders; or extract the tiles
+  with an overlap and keep only the objects whose centroid lies in the tile.
+- Filters near tile borders lack the neighboring pixels: extract an overlap of at least the
+  filter radius, or use Process Pyramid with Macro, which does this.
+- Within a selection: loop over the tiles of its bounds and skip tiles outside it.
+
+**Macros.** The pyramid commands accept the level as a number (`level=0`) as well as the label of
+the dialog (`level=[0: 46000 x 32914]`), whose sizes depend on the region.
+
 ## Analysis of pyramid images
 
 The image in the window is the overview level; all ImageJ commands work on it. Two commands

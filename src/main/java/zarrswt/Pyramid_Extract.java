@@ -64,6 +64,7 @@ public class Pyramid_Extract implements PlugIn {
 			if((long)lr[2] * lr[3] <= SUGGESTED_PIXELS)
 				suggested = l;
 		}
+		PyramidTools.levelOption(labels);
 		GenericDialog gd = new GenericDialog("Extract Region from Pyramid");
 		gd.addMessage("Region: " + (imp.getRoi() != null && imp.getRoi().isArea() ? "the bounds of the selection" : "the whole image")
 				+ "\nLevel 0 is the full resolution.");

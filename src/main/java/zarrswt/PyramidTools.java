@@ -137,4 +137,28 @@ public final class PyramidTools {
 
 		return bytes >= 1L << 30 ? String.format(Locale.ROOT, "%.1f GB", bytes / (double)(1L << 30)) : String.format(Locale.ROOT, "%.0f MB", bytes / (double)(1L << 20));
 	}
+
+	/**
+	 * Macros: the level may be given as its number ("level=0") instead of the whole label of the
+	 * choice ("level=[0: 4096 x 4096 (48 MB)]", which depends on the region). Replaces the number
+	 * by the label in the macro options of this thread.
+	 */
+	public static void levelOption(java.util.List<String> labels) {
+
+		String options = ij.Macro.getOptions();
+		if(options == null)
+			return;
+		String v = ij.Macro.getValue(options, "level", null);
+		if(v == null || labels.contains(v))
+			return;
+		java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(\\d+)(:.*)?$").matcher(v.trim());
+		if(!m.matches())
+			return;
+		int l = Integer.parseInt(m.group(1));
+		if(l < 0 || l >= labels.size())
+			return;
+		String key = options.contains("level=[") ? "level=[" + v + "]" : "level=" + v;
+		ij.Macro.setOptions(options.replaceFirst("(^|\\s)" + java.util.regex.Pattern.quote(key) + "(?=\\s|$)",
+				"$1" + java.util.regex.Matcher.quoteReplacement("level=[" + labels.get(l) + "]")));
+	}
 }

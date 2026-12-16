@@ -113,6 +113,7 @@ public class Pyramid_Particles implements PlugIn {
 			labels.add(String.format(Locale.ROOT, "%d: %d x %d", l, lr[2], lr[3]));
 		}
 		String unit = imp.getCalibration().scaled() ? imp.getCalibration().getUnit() : "pixel";
+		PyramidTools.levelOption(labels);
 		GenericDialog gd = new GenericDialog("Analyze Particles (Pyramid)");
 		String region = "Region: " + (imp.getRoi() != null && imp.getRoi().isArea() ? "the selection" : "the whole image");
 		String[] methods = null;

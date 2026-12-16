@@ -47,7 +47,7 @@ import tiffswt.TiffPyramid;
  * threshold) give different results per block: use fixed values instead. The coarser
  * levels of the result are the 2 x 2 means of the level below.
  * <p>
- * Macro: {@code run("Process Pyramid with Macro...", "level=[0: ...] code=[run(\"Gaussian Blur...\", \"sigma=4\");] overlap=32 block=2048 output=/path/result.ome.zarr all open");}
+ * Macro: {@code run("Process Pyramid with Macro...", "level=0 text1=[run(\"Gaussian Blur...\", \"sigma=4\");] overlap=32 block=2048 output=/path/result.ome.zarr all open");}
  */
 public class Pyramid_Process implements PlugIn {
 
@@ -69,6 +69,7 @@ public class Pyramid_Process implements PlugIn {
 		for(int l = 0; l <= overview; l++)
 			labels.add(String.format(Locale.ROOT, "%d: %d x %d", l, p.getWidth(l), p.getHeight(l)));
 		int nc = PyramidTools.channels(imp);
+		PyramidTools.levelOption(labels);
 		GenericDialog gd = new GenericDialog("Process Pyramid with Macro");
 		gd.addChoice("Level:", labels.toArray(new String[0]), labels.get(0));
 		gd.addTextAreas(code, null, 8, 60);

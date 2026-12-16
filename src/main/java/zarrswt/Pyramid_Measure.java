@@ -64,6 +64,7 @@ public class Pyramid_Measure implements PlugIn {
 		List<String> labels = new ArrayList<>();
 		for(int l = 0; l <= overview; l++)
 			labels.add(String.format(Locale.ROOT, "%d: %d x %d", l, p.getWidth(l), p.getHeight(l)));
+		PyramidTools.levelOption(labels);
 		GenericDialog gd = new GenericDialog("Measure (Pyramid)");
 		gd.addChoice("Level:", labels.toArray(new String[0]), labels.get(0));
 		if(hasManager)
