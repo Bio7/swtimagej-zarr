@@ -38,7 +38,7 @@ import dev.zarr.zarrjava.store.StoreHandle;
  * visible region at the level of the magnification (see {@link #levelFor(double)}
  * and {@link #readTile}).
  */
-public final class ZarrImage implements AutoCloseable {
+public final class ZarrImage implements TiledPyramid {
 
 	/** The axes in ImageJ order; -1 in {@link Level#axis} if a level has no such axis. */
 	public static final int T = 0, C = 1, Z = 2, Y = 3, X = 4;
@@ -424,6 +424,7 @@ public final class ZarrImage implements AutoCloseable {
 	}
 
 	/** The ImageJ bit depth: 8 (uint8), 16 (uint16, int16 with a signed calibration) or 32 (other types as float). */
+	@Override
 	public int getBitDepth() {
 
 		switch(dataType) {
@@ -469,7 +470,68 @@ public final class ZarrImage implements AutoCloseable {
 	public Object readPlane(int level, int t, int c, int z) throws ZarrException {
 
 		Level l = levels.get(level);
-		return readRegion(level, t, c, z, 0, 0, l.size(X), l.size(Y));
+		int cz = zChunk(l);
+		long blockBytes = (long)l.size(X) * l.size(Y) * getBytesPerPixel() * cz;
+		if(cz <= 1 || blockBytes > PLANE_BLOCK_BYTES)
+			return readRegion(level, t, c, z, 0, 0, l.size(X), l.size(Y));
+		/*
+		 * Chunks of several planes (e.g. 64 x 64 x 64): the planes of a chunk depth are read
+		 * together (otherwise each chunk is read again for each of its planes)
+		 */
+		int zb = z / cz * cz;
+		String key = level + "/" + t + "/" + c + "/" + zb;
+		Object[] block;
+		synchronized(planeBlocks) {
+			block = planeBlocks.get(key);
+		}
+		if(block == null) {
+			block = readBlock(level, t, c, zb, Math.min(cz, l.size(Z) - zb), 0, 0, l.size(X), l.size(Y));
+			synchronized(planeBlocks) {
+				planeBlocks.put(key, block);
+			}
+		}
+		return block[z - zb];
+	}
+
+	/* Blocks of whole planes (see readPlane()): the last two */
+	private static final long PLANE_BLOCK_BYTES = 256L << 20;
+	private final Map<String, Object[]> planeBlocks = new java.util.LinkedHashMap<>(4, 0.75f, true) {
+
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, Object[]> e) {
+
+			return size() > 2;
+		}
+	};
+
+	/* The chunk size in z (1 without a z axis) */
+	private static int zChunk(Level l) {
+
+		return l.axis[Z] < 0 || l.size(Z) <= 1 ? 1 : l.chunk(Z);
+	}
+
+	/* Reads nz planes (z0 ...) of a region at once */
+	private Object[] readBlock(int level, int t, int c, int z0, int nz, int x, int y, int w, int h) throws ZarrException {
+
+		Level l = levels.get(level);
+		int ndim = l.shape.length;
+		long[] offset = new long[ndim];
+		long[] shape = new long[ndim];
+		Arrays.fill(shape, 1);
+		int[] pos = {t, c, z0, y, x};
+		int[] size = {1, 1, nz, h, w};
+		for(int d = 0; d < 5; d++) {
+			if(l.axis[d] < 0)
+				continue;
+			offset[l.axis[d]] = pos[d];
+			shape[l.axis[d]] = size[d];
+		}
+		ucar.ma2.Array data = l.array.read(offset, shape, true);
+		boolean transpose = l.axis[Y] > l.axis[X];
+		Object[] planes = new Object[nz];
+		for(int k = 0; k < nz; k++)
+			planes[k] = toImageJ(data.slice(l.axis[Z], k).copy(), w, h, transpose);
+		return planes;
 	}
 
 	/** Reads a region of a plane: w * h pixels, row by row (as ImageJ). */
@@ -573,6 +635,7 @@ public final class ZarrImage implements AutoCloseable {
 	 * pyramid viewer that draws the visible tiles). Tiles at the right and bottom
 	 * edges are smaller.
 	 */
+	@Override
 	public Tile readTile(int level, int t, int c, int z, int tileX, int tileY) throws ZarrException {
 
 		Level l = levels.get(level);
@@ -584,26 +647,66 @@ public final class ZarrImage implements AutoCloseable {
 		TileCache.Key key = new TileCache.Key(level, t, c, z, tileX, tileY);
 		Tile tile = cache.get(key);
 		if(tile == null) {
-			tile = new Tile(x, y, w, h, readRegion(level, t, c, z, x, y, w, h));
-			cache.put(key, tile, (long)w * h * getBytesPerPixel());
+			int cz = zChunk(l);
+			if(cz > 1) {
+				/* Chunks of several planes: the tiles of all planes of the chunk are read together */
+				int zb = z / cz * cz, nz = Math.min(cz, l.size(Z) - zb);
+				Object[] planes = readBlock(level, t, c, zb, nz, x, y, w, h);
+				for(int k = 0; k < nz; k++) {
+					Tile tk = new Tile(x, y, w, h, planes[k]);
+					cache.put(new TileCache.Key(level, t, c, zb + k, tileX, tileY), tk, (long)w * h * getBytesPerPixel());
+					if(zb + k == z)
+						tile = tk;
+				}
+			} else {
+				tile = new Tile(x, y, w, h, readRegion(level, t, c, z, x, y, w, h));
+				cache.put(key, tile, (long)w * h * getBytesPerPixel());
+			}
 		}
 		return tile;
 	}
 
-	/** A tile: its position and size in the level and its pixels. */
-	public static final class Tile {
+	/** A tile from the cache, or null if it is not loaded (does not read). */
+	@Override
+	public Tile getCachedTile(int level, int t, int c, int z, int tileX, int tileY) {
 
-		public final int x, y, width, height;
-		public final Object pixels;
+		return cache.get(new TileCache.Key(level, t, c, z, tileX, tileY));
+	}
 
-		Tile(int x, int y, int width, int height, Object pixels) {
+	@Override
+	public int getDepth(int level) {
 
-			this.x = x;
-			this.y = y;
-			this.width = width;
-			this.height = height;
-			this.pixels = pixels;
-		}
+		return getLevel(level).size(Z);
+	}
+
+	@Override
+	public int getLevelCount() {
+
+		return levels.size();
+	}
+
+	@Override
+	public int getWidth(int level) {
+
+		return levels.get(level).size(X);
+	}
+
+	@Override
+	public int getHeight(int level) {
+
+		return levels.get(level).size(Y);
+	}
+
+	@Override
+	public int getTileWidth(int level) {
+
+		return levels.get(level).chunk(X);
+	}
+
+	@Override
+	public int getTileHeight(int level) {
+
+		return levels.get(level).chunk(Y);
 	}
 
 	/** A short description of the levels (for the dialog and the info). */
@@ -626,6 +729,16 @@ public final class ZarrImage implements AutoCloseable {
 		if(b >= (1L << 20))
 			return String.format(Locale.ROOT, "%.1f MB", b / (double)(1L << 20));
 		return String.format(Locale.ROOT, "%.1f KB", b / 1024.0);
+	}
+
+	@Override
+	public void clearCache() {
+
+		synchronized(planeBlocks) {
+			planeBlocks.clear();
+		}
+
+		cache.clear();
 	}
 
 	@Override

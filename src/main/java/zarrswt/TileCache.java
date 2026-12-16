@@ -39,7 +39,7 @@ final class TileCache {
 
 	private final long maxBytes;
 	private long bytes;
-	private final Map<Key, ZarrImage.Tile> tiles = new LinkedHashMap<>(256, 0.75f, true);
+	private final Map<Key, Tile> tiles = new LinkedHashMap<>(256, 0.75f, true);
 	private final Map<Key, Long> sizes = new LinkedHashMap<>();
 
 	TileCache(long maxBytes) {
@@ -47,12 +47,12 @@ final class TileCache {
 		this.maxBytes = maxBytes;
 	}
 
-	synchronized ZarrImage.Tile get(Key key) {
+	synchronized Tile get(Key key) {
 
 		return tiles.get(key);
 	}
 
-	synchronized void put(Key key, ZarrImage.Tile tile, long size) {
+	synchronized void put(Key key, Tile tile, long size) {
 
 		if(tiles.put(key, tile) == null) {
 			sizes.put(key, size);

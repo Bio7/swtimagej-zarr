@@ -51,7 +51,7 @@ public class Zarr_Reader implements PlugIn {
 			return;
 		}
 		try {
-			ImagePlus imp = open(image, options.level, options.virtual);
+			ImagePlus imp = open(image, options.level, options.virtual, options.pyramid);
 			if(imp != null)
 				imp.show();
 		} catch(Throwable e) {
@@ -93,7 +93,7 @@ public class Zarr_Reader implements PlugIn {
 	static final class Options {
 
 		int level;
-		boolean virtual;
+		boolean virtual, pyramid;
 	}
 
 	private Options options(ZarrImage image) {
@@ -105,6 +105,7 @@ public class Zarr_Reader implements PlugIn {
 			o.level = (int)ij.util.Tools.parseDouble(ij.Macro.getValue(macro, "level", "0"), 0);
 			o.level = Math.max(0, Math.min(image.getLevels().size() - 1, o.level));
 			o.virtual = macro.contains("virtual");
+			o.pyramid = macro.contains("pyramid");
 			return o;
 		}
 		List<String> labels = new ArrayList<>(image.describeLevels().values());
@@ -114,20 +115,27 @@ public class Zarr_Reader implements PlugIn {
 		GenericDialog gd = new GenericDialog("Zarr Reader");
 		gd.addMessage(image.getName() + "\n" + (image.isOme() ? "OME-Zarr" : "Zarr array") + ", " + image.getDataTypeName() + ", "
 				+ labels.size() + (labels.size() == 1 ? " resolution level" : " resolution levels"));
-		gd.addChoice("Level:", labels.toArray(new String[0]), labels.get(0));
+		boolean pyramidPref = Prefs.get(PREF + "pyramid", true) && labels.size() > 1;
+		int suggested = pyramidPref ? PyramidView.suggestOverview(image, 16) : 0;
+		gd.addChoice("Level:", labels.toArray(new String[0]), labels.get(suggested));
 		gd.addCheckbox("Virtual stack (planes read when shown)", Prefs.get(PREF + "virtual", bigger));
-		gd.addMessage("Level 0 is the full resolution. A virtual stack opens at once and\nneeds only the memory of the shown plane.");
+		if(labels.size() > 1)
+			gd.addCheckbox("Pyramid view (finer levels when zoomed in)", pyramidPref);
+		gd.addMessage("Level 0 is the full resolution. A virtual stack opens at once and\nneeds only the memory of the shown plane. The pyramid view shows\nthe detail of the finer levels when zoomed in (the image is the chosen level).");
 		gd.showDialog();
 		if(gd.wasCanceled())
 			return null;
 		Options o = new Options();
 		o.level = gd.getNextChoiceIndex();
 		o.virtual = gd.getNextBoolean();
+		o.pyramid = labels.size() > 1 && gd.getNextBoolean();
 		Prefs.set(PREF + "virtual", o.virtual);
+		if(labels.size() > 1)
+			Prefs.set(PREF + "pyramid", o.pyramid);
 		if(ij.plugin.frame.Recorder.record) {
 			ij.plugin.frame.Recorder.setCommand(null);
 			ij.plugin.frame.Recorder.recordString("call(\"zarrswt.Zarr_Reader.open\", \"" + image.getLocation().replace("\\", "/") + "\", \"" + o.level
-					+ "\", \"" + o.virtual + "\");\n");
+					+ "\", \"" + o.virtual + "\", \"" + o.pyramid + "\");\n");
 		}
 		return o;
 	}
@@ -139,10 +147,21 @@ public class Zarr_Reader implements PlugIn {
 	 */
 	public static String open(String location, String level, String virtual) {
 
+		return open(location, level, virtual, "false");
+	}
+
+	/**
+	 * For macros: {@code call("zarrswt.Zarr_Reader.open", location, level, virtual, pyramid);}
+	 * as open(location, level, virtual); pyramid "true": the finer levels are shown when zoomed
+	 * in. Level "auto": the overview level suggested for the pyramid view.
+	 */
+	public static String open(String location, String level, String virtual, String pyramid) {
+
 		try {
 			ZarrImage image = ZarrImage.open(location);
-			int l = Math.max(0, Math.min(image.getLevels().size() - 1, (int)ij.util.Tools.parseDouble(level, 0)));
-			ImagePlus imp = open(image, l, Boolean.parseBoolean(virtual));
+			int l = "auto".equals(level) ? PyramidView.suggestOverview(image, 16)
+					: Math.max(0, Math.min(image.getLevels().size() - 1, (int)ij.util.Tools.parseDouble(level, 0)));
+			ImagePlus imp = open(image, l, Boolean.parseBoolean(virtual), Boolean.parseBoolean(pyramid));
 			if(imp == null) {
 				image.close();
 				return "";
@@ -158,12 +177,28 @@ public class Zarr_Reader implements PlugIn {
 	/** Opens a level of a Zarr image as an ImagePlus (virtual or in memory), calibrated, with the channel colors. */
 	public static ImagePlus open(ZarrImage image, int level, boolean virtual) throws Exception {
 
+		return open(image, level, virtual, false);
+	}
+
+	/**
+	 * As open(image, level, virtual); pyramid: the window shows the finer levels when zoomed
+	 * in (see PyramidView), the image is the given level.
+	 */
+	public static ImagePlus open(ZarrImage image, int level, boolean virtual, boolean pyramid) throws Exception {
+
 		ZarrImage.Level l = image.getLevel(level);
 		int w = l.size(ZarrImage.X), h = l.size(ZarrImage.Y);
 		int nc = l.size(ZarrImage.C), nz = l.size(ZarrImage.Z), nt = l.size(ZarrImage.T);
-		String title = image.getName() + (image.getLevels().size() > 1 ? " (level " + level + ")" : "");
+		boolean pyr = pyramid && level > 0;
+		String title = image.getName() + (pyr ? " (pyramid)" : image.getLevels().size() > 1 ? " (level " + level + ")" : "");
 		ImageStack stack;
-		if(virtual)
+		/* A pyramid reduced in z (e.g. electron microscopy volumes), virtual: all planes of level 0 */
+		int nz0 = image.getLevel(0).size(ZarrImage.Z);
+		boolean allPlanes = virtual && pyr && nz0 > nz;
+		if(allPlanes) {
+			stack = new ZarrVirtualStack(image, level, nz0);
+			nz = nz0;
+		} else if(virtual)
 			stack = new ZarrVirtualStack(image, level);
 		else {
 			long bytes = l.planeBytes(image.getBytesPerPixel()) * nc * nz * nt;
@@ -196,7 +231,7 @@ public class Zarr_Reader implements PlugIn {
 			cal.setSigned16BitCalibration();
 		cal.pixelWidth = l.scale[0];
 		cal.pixelHeight = l.scale[1];
-		cal.pixelDepth = l.scale[2];
+		cal.pixelDepth = allPlanes ? image.getLevel(0).scale[2] : l.scale[2];
 		cal.setXUnit(image.getUnitXY());
 		cal.setYUnit(image.getUnitXY());
 		cal.setZUnit(image.getUnitZ());
@@ -225,14 +260,19 @@ public class Zarr_Reader implements PlugIn {
 				imp.resetDisplayRange();
 		}
 		imp.setProperty("Info", info(image, level));
-		/* For a pyramid view later: the image with all its levels */
+		/* The image with all its levels */
 		imp.setProperty("ZarrImage", image);
-		closeWith(imp, image);
+		PyramidView view = null;
+		if(pyr) {
+			view = new PyramidView(image, level, imp);
+			imp.setViewportProvider(view);
+		}
+		closeWith(imp, image, view);
 		return imp;
 	}
 
 	/* The store is closed when the image is closed */
-	private static void closeWith(ImagePlus imp, ZarrImage image) {
+	private static void closeWith(ImagePlus imp, ZarrImage image, PyramidView view) {
 
 		ImagePlus.addImageListener(new ImageListener() {
 
@@ -251,6 +291,8 @@ public class Zarr_Reader implements PlugIn {
 
 				if(i == imp) {
 					ImagePlus.removeImageListener(this);
+					if(view != null)
+						view.close();
 					image.close();
 				}
 			}

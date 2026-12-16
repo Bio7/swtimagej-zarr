@@ -22,20 +22,203 @@ Status: prototype.
 - Codecs of zarr-java: blosc, zstd, gzip, zlib, sharding and others. blosc and zstd include their
   native libraries for macOS (arm64, x86-64), Linux (arm64, x86-64) and Windows (x86-64).
 
-## Pyramid view (planned)
+## Pyramid view
 
-`ZarrImage` is the pyramid model without a user interface. A pyramid viewer can use it:
-- `levelFor(magnification)` chooses the level for the zoom;
-- `readTile(level, t, c, z, tileX, tileY)` reads the visible chunks, cached in an LRU tile
-  cache (256 MB).
+With "Pyramid view" (File > Import) the image is an overview level in memory. When you zoom
+in, the window shows the finer levels, loaded in the background (centre first). This needs
+an SWTImageJ with the pyramid API (`ij.gui.ViewportProvider`, branch `pyramid-view`).
+- Zoom: up to 4 times the full resolution, e.g. 6400% for an overview 16 times smaller.
+- Status bar: the position in pixels of the full resolution and the value of the finest
+  level loaded; `(1:4)` after the value means it is from a coarser level (still loading).
+- Selections drawn zoomed in keep the finer positions: polygons, freehand and lines as in
+  ImageJ; rectangles and ovals on a grid of the pixels shown (e.g. 1/16 overview pixel), also
+  when moved or resized with the handles (not with Shift, Alt or the aspect-ratio lock).
+  Measure (Pyramid), Extract and Analyze Particles (Pyramid) use these exact positions.
+- Changing the image (a filter, a type conversion, crop etc.) turns the pyramid view off:
+  the finer levels would no longer match. Its tiles are freed. Edit > Undo turns it on again.
+  During the preview of a filter the overview is shown, so that the preview is visible.
+- Macros that change pixels with `setPixel()` do not mark the image as changed: the pyramid
+  view stays on.
+- Navigator: zoomed in, a thumbnail of the whole image in the upper left corner shows the
+  visible region (yellow); click or drag in it to move the view. Image > Zoom > Navigator...
+  chooses where it is shown: off (ImageJ's zoom indicator), pyramid and large images (the
+  default) or all images. The navigator is part of SWTImageJ (branch `pyramid-view`).
 
-The opened `ImagePlus` keeps the `ZarrImage` in the property `"ZarrImage"`.
+## Tested with real slides
+
+With the OpenSlide test data (`RealSlideCheck`):
+- Aperio SVS (CMU-1.svs, 46000 x 32914, CMU-1-Small-Region.svs), Hamamatsu NDPI and a generic tiled TIFF
+  (CMU-1.tiff, 9 levels): pyramid view, Measure at full resolution (all columns equal to
+  ImageJ, also RGB), Process Pyramid with Macro, Save As OME-Zarr Pyramid (about 80 MP/s,
+  the converted pixels equal).
+- Pixels compared with tifffile (libjpeg-turbo): Aperio (RGB JPEG) identical; YCbCr JPEG with
+  subsampled chroma: the same luminance, the upsampled chroma of the Java JPEG decoder differs
+  slightly (mean below 1.2 gray values; JPEG does not specify the upsampling).
+- The thumbnail of an SVS file (in strips) is not a level, as in OpenSlide.
+- Hamamatsu NDPI (CMU-1.ndpi, 51200 x 38144): a level is a single JPEG with restart markers;
+  neighboring restart intervals are read as virtual tiles (as in OpenSlide). Pixels equal
+  tifffile (at most 1 gray value from rounding of the color conversion); the same tests as above
+  pass. NDPI files larger than 4 GB (64-bit offsets, as tifffile reads them; levels wider than
+  65535 pixels, which JPEG cannot describe) are supported: Hamamatsu-1.ndpi (188160 x 101376,
+  6.9 GB) identical to tifffile, including data beyond 4 GB. Not tested: NDPI with several
+  focal planes (the first is read).
+- Philips TIFF (Philips-3.tiff, 130852 x 100191, 3.3 GB BigTIFF) and CAMELYON16 normal_001.tif
+  (97469 x 220452, written in the Philips format): the levels are stored with whole tiles, the
+  image size and pixel size come from DICOM_PIXEL_SPACING in the XML description (as in tifffile).
+  Sizes equal tifffile; luminance equal within the rounding of the color conversion (chroma as above).
+- Hamamatsu NDPI OS-1.ndpi (122880 x 110592, 10 levels): pixels equal tifffile (at most 1).
+- File > Open, drag and drop and IJ.openImage() open slides (.svs, .ndpi), tiled TIFF and BigTIFF
+  with this reader when the plugin is installed (ImageJ's TIFF reader reads neither); OME-TIFF goes to
+  Bio-Formats if a "Bio-Formats Importer" command is installed.
+- Converted to OME-Zarr (lossless zstd) a JPEG slide needs about 6 to 7 times the space of the
+  JPEG-compressed TIFF.
+
+## Large stacks
+
+OME-Zarr images with channels, slices and frames work with the pyramid view: the overview
+level is opened as a hyperstack (virtual or in memory) and every plane shows its full
+resolution when zoomed in. Tested with `StackCheck`: 8192 x 8192 x 2 channels x 40 slices
+(uint16, 10.7 GB uncompressed) opens in 0.1 s; full-resolution values of random planes are
+correct. The tiled TIFF reader reads only the first image of a file (one plane), so
+multi-page TIFF stacks open as a single plane.
+
+Pyramids reduced also in z (e.g. electron microscopy volumes) and volumes with chunks of
+several planes (e.g. 64 x 64 x 64): opened as a virtual stack with the pyramid view, the image
+has all planes of level 0 (each slice shows the plane of the overview level that contains it,
+the detail is the exact plane); in memory it has the planes of its level. The planes of a
+chunk depth are read together. Tested with a public volume streamed over https
+(OpenOrganelle jrc_hela-2, 12000 x 1600 x 6368, Zarr v2, zstd, 6 levels, `RemoteStackCheck`):
+opened in 3 s, a full-resolution view of a slice in 1 to 2.5 s; the values equal level 0 and
+the chunks decoded independently (Python).
+
+## Save as OME-Zarr pyramid
+
+**File > Save As > OME-Zarr Pyramid...** writes the current image as an OME-Zarr 0.5 pyramid
+(Zarr v3, zstd, chunks 256, 512 or 1024), and the result can be opened directly:
+- all channels, slices and frames (axes t, c, z, y, x), the calibration (pixel size, z spacing,
+  frame interval) and the channel colors, display ranges and labels;
+- 8-bit, 16-bit (signed 16-bit as int16), 32-bit, and RGB as three channels;
+- the levels below the full resolution are 2 x 2 means, down to about the chunk size;
+- images, stacks and virtual stacks are written plane by plane in blocks;
+- for a pyramid image (Zarr or tiled TIFF/SVS opened with the pyramid view), the source can
+  be the full resolution: it is converted block by block without loading it (a 65536 x 65536
+  8-bit pyramid in 18 s, a 16384 x 12288 RGB JPEG slide in 3 s).
+
+Tested with `WriteCheck`: images saved and read again are identical (pixels, dimensions,
+calibration, colors and ranges), conversions equal the source.
+
+```
+run("OME-Zarr Pyramid...", "save=/data/image.ome.zarr source=[Full resolution (pyramid level 0)] chunk=512 open");
+```
+
+
+`ZarrImage` and `TiffPyramid` read the tiles (`readTile(level, t, c, z, tileX, tileY)`),
+cached in an LRU tile cache (256 MB per image). The opened `ImagePlus` keeps the `ZarrImage`
+in the property `"ZarrImage"`.
+
+## Tiled TIFF pyramids
+
+An own reader for tiled and pyramidal TIFFs, without other libraries.
+
+Supported:
+- **Files:** classic TIFF and BigTIFF, in both byte orders.
+- **Layout:** tiles or strips.
+- **Pyramid levels**, found in either of two ways:
+  - the SubIFDs of the first image (OME-TIFF);
+  - the following images of the same aspect ratio (Aperio SVS and other slide scanners).
+- **Compression:** none, LZW, Deflate and PackBits, each with the horizontal or floating-point predictor, and JPEG (with shared JPEG tables, YCbCr or RGB).
+- **Pixels:** 8-bit, 16-bit (signed with an offset), 32-bit integer and float, and RGB.
+- **Pixel size:** from OME-XML, the SVS `MPP` entry or the resolution tags.
+
+Not supported yet:
+- JPEG 2000 (some SVS files);
+- separate colour planes;
+- more than the first plane of a multi-page OME-TIFF.
+
+The pyramid view works as for Zarr (see `TiledPyramid` and `PyramidView`).
+
+Macro: `call("tiffswt.Tiff_Pyramid_Reader.open", "/data/slide.svs", "auto", "true");`
+(path, level, pyramid view).
+
+## Analysis of pyramid images
+
+The image in the window is the overview level; all ImageJ commands work on it. Two commands
+analyse the finer levels, up to the full resolution.
+
+**Image > Extract Region from Pyramid...** reads the region of the selection (or the whole
+image) from a finer level as a normal image.
+- The calibration is that of the level.
+- The origin is that of the region, so measured positions are those in the whole image.
+- A non-rectangular selection is transferred.
+- Composite images give all channels.
+
+**Analyze > Analyze Particles (Pyramid)...** runs the particle analysis on a finer level, block
+by block:
+- It uses the threshold set on the image (Image > Adjust > Threshold).
+- The blocks overlap, and each particle is counted once, in the block that holds its centroid.
+- Particles larger than the overlap are not counted; the Log reports how many.
+- The blocks are analysed in parallel by ImageJ's particle analyzer, with the measurements of
+  Analyze > Set Measurements.
+- The result is one table with positions in the whole image, a summary, and the outlines as an
+  overlay on the overview.
+- A selection limits the analysis.
+- It works for levels of any size, e.g. a 65536 × 65536 level (4.3 gigapixels) in 3.4 s.
+- It gives the same particles and areas as Analyze Particles on the whole level in memory
+  (tested with `ParticleCheck`).
+- RGB images (slides): the dialog converts each block to 8-bit – Gray (as Image > Type > 8-bit),
+  Red, Green, Blue, Hue, Saturation or Brightness – and thresholds it with a fixed range: set by
+  hand (Lower/Upper) or computed once with an automatic method (Otsu, Default, ...) from the
+  converted overview (in the selection), for objects darker or brighter than the background. The
+  preview shows the thresholded pixels of the overview in red. Intensity measurements are of the
+  converted values. Compared with ImageJ's analysis of the whole converted level (`RgbParticleCheck`,
+  CMU-1.svs level 1): counts, areas, centroids and means equal.
+  Macro: `run("Analyze Particles (Pyramid)...", "convert=Gray method=Otsu objects=[Darker than background] lower=0 upper=150 level=[1: 11500 x 8228] size=20-2000 circularity=0.00-1.00 block=2048 overlap=256 show summarize");`
+
+**Analyze > Measure (Pyramid)...** measures the selection, all ROI Manager selections or
+the whole image at a finer level, block by block.
+- The selections drawn on the overview are scaled to the level.
+- It uses the measurements of Analyze > Set Measurements and adds rows to the Results table.
+- The values equal ImageJ's Measure on the whole level for rectangles, ovals, polygons and
+  composite selections; all 30 columns were tested with `PyramidOpsCheck`.
+- Mode and median are exact for 8-bit, 16-bit and RGB; for 32-bit they are exact to 1/65536 of
+  the range.
+
+**Process > Process Pyramid with Macro...** runs a macro on a level, block by block, and
+writes the result as a new OME-Zarr pyramid (Zarr v3, zstd), which is opened with the pyramid
+view. The source is not changed.
+- Each block is the current image of the macro (batch mode). It has an overlap on all sides,
+  the calibration of the level and the display range of the image.
+- Set the overlap at least to the filter radius. A Gaussian blur in blocks then equals the blur
+  of the whole level exactly (tested).
+- The macro may change the type (e.g. to 32-bit) but not the size.
+- Automatic operations (auto contrast, auto threshold) differ from block to block: use fixed
+  values, e.g. `setMinAndMax(0, 4000); run("8-bit");`.
+- The coarser levels are 2 × 2 means.
+- GPU plugin commands work in the macro too, e.g. `run("GPU Gaussian Blur...", "sigma=8");`.
+  GPU Gaussian Blur, Median, Invert and Subtract Background in blocks gave exactly the same
+  result as on the whole level (tested). FFT filters such as GPU Bandpass Filter do not
+  (a Fourier transform needs the whole image).
+- Speed: a 65536 × 65536 level (Gaussian blur and Invert, 256 blocks) takes 38 s.
+
+Macros:
+```
+run("Measure (Pyramid)...", "level=[0: 65536 x 65536]");
+run("Process Pyramid with Macro...", "level=[0: 65536 x 65536] text1=[run(\"Gaussian Blur...\", \"sigma=8\");] overlap=64 block=4096 output=/data/result.ome.zarr open");
+run("Extract Region from Pyramid...", "level=[0: 640 x 480 (0 MB)] all");
+run("Analyze Particles (Pyramid)...", "level=[0: 65536 x 65536] size=5-20000 circularity=0.00-1.00 block=4096 overlap=256 show display summarize");
+```
 
 ## Menu commands
 
 - File > Import > Zarr (SWT)... – a `.zarr` folder.
 - File > Import > Zarr Zip (SWT)... – a zipped Zarr store.
 - File > Import > Zarr URL (SWT)... – an http(s) address.
+- File > Import > Slide or Tiled TIFF (SVS, NDPI, OME-TIFF)... – whole-slide images (Aperio SVS, Hamamatsu NDPI) and tiled or pyramidal TIFF (OME-TIFF, BigTIFF).
+- Image > Extract Region from Pyramid... – a region of a finer level as an image.
+- Analyze > Analyze Particles (Pyramid)... – the particle analysis of a finer level, block by block.
+- Analyze > Measure (Pyramid)... – measurements of selections at a finer level.
+- Process > Process Pyramid with Macro... – a macro on a finer level, block by block, written as a new OME-Zarr pyramid.
+- File > Save As > OME-Zarr Pyramid... – saves an image, or converts a pyramid from its full resolution.
 
 ## Macros
 
@@ -48,7 +231,10 @@ With the command: `run("Zarr (SWT)...", "open=/data/image.ome.zarr level=1 virtu
 ## Build
 
 Requires Java 21 and Maven. Copy `org.eclipse.swt.imagej_*.jar` from your SWTImageJ
-installation (folder `plugins`) to `lib/org.eclipse.swt.imagej.jar`, then:
+installation (folder `plugins`) to `lib/org.eclipse.swt.imagej.jar`, or pass its location
+with `-Dswtimagej.jar=...`. The jar must contain the pyramid API (`ij.gui.ViewportProvider`):
+until it is released, build it from the SWTImageJ branch `pyramid-view`. The build only reads
+this jar; it does not change SWTImageJ. Then:
 
 ```
 mvn package
@@ -83,5 +269,5 @@ mvn package -Pinstall-into-swtimagej -Dswtimagej.plugins=/path/to/SWTImageJ/plug
 
 ## License
 
-Eclipse Public License 2.0 (see LICENSE). zarr-java: MIT. Its libraries have their own licenses
+Eclipse Public License 2.0 (see LICENSE), also the TIFF reader. zarr-java: MIT. Its libraries have their own licenses
 (Apache 2.0, BSD, MIT); the netCDF-Java `cdm-core` library has a BSD-3 style license.

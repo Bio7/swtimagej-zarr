@@ -22,7 +22,7 @@ public class ReadCheck {
 				System.out.printf("  plane of level %d: %s[%d] %.1f ms%n", last, p.getClass().getSimpleName(), java.lang.reflect.Array.getLength(p),
 						(System.nanoTime() - t0) / 1e6);
 				t0 = System.nanoTime();
-				ZarrImage.Tile t = im.readTile(0, 0, 0, 0, 1, 1);
+				Tile t = im.readTile(0, 0, 0, 0, 1, 1);
 				double a = (System.nanoTime() - t0) / 1e6;
 				t0 = System.nanoTime();
 				im.readTile(0, 0, 0, 0, 1, 1);

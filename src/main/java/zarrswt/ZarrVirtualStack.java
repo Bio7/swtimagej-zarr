@@ -14,16 +14,26 @@ import ij.process.ShortProcessor;
 public class ZarrVirtualStack extends VirtualStack {
 
 	private final ZarrImage image;
-	private final int level, channels, slices, frames;
+	private final int level, channels, slices, frames, levelSlices;
 
 	public ZarrVirtualStack(ZarrImage image, int level) {
+
+		this(image, level, image.getLevel(level).size(ZarrImage.Z));
+	}
+
+	/**
+	 * With more slices than the level has planes (a pyramid reduced in z, shown with the planes
+	 * of level 0): each slice shows the plane of the level that contains it.
+	 */
+	public ZarrVirtualStack(ZarrImage image, int level, int slices) {
 
 		super(image.getLevel(level).size(ZarrImage.X), image.getLevel(level).size(ZarrImage.Y));
 		this.image = image;
 		this.level = level;
 		ZarrImage.Level l = image.getLevel(level);
 		this.channels = l.size(ZarrImage.C);
-		this.slices = l.size(ZarrImage.Z);
+		this.levelSlices = l.size(ZarrImage.Z);
+		this.slices = Math.max(slices, levelSlices);
 		this.frames = l.size(ZarrImage.T);
 		setBitDepth(image.getBitDepth());
 	}
@@ -51,6 +61,8 @@ public class ZarrVirtualStack extends VirtualStack {
 		int c = i % channels;
 		int z = (i / channels) % slices;
 		int t = i / (channels * slices);
+		if(slices != levelSlices)
+			z = Math.min(levelSlices - 1, (int)((long)z * levelSlices / slices));
 		int w = getWidth(), h = getHeight();
 		try {
 			Object pixels = image.readPlane(level, t, c, z);

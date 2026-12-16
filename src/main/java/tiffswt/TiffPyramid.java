@@ -1,0 +1,850 @@
+package tiffswt;
+
+import java.awt.image.Raster;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import zarrswt.Tile;
+import zarrswt.TiledPyramid;
+
+/**
+ * A tiled (or striped) TIFF as a pyramid: classic TIFF and BigTIFF, both byte orders.
+ * The levels are the SubIFDs of the first image (OME-TIFF) or the following images of
+ * the same aspect ratio in the file (e.g. Aperio SVS, other slide scanners), sorted by
+ * size. Hamamatsu NDPI (a level as one JPEG with restart markers) is read in virtual tiles (see Ndpi).
+ * size. Compression: none, LZW, Deflate, PackBits, JPEG (with JPEGTables, YCbCr or RGB);
+ * predictors: horizontal and floating point. Pixels: 8 and 16-bit (signed with an offset
+ * of 32768), 32-bit integer and float (as float), RGB (8 or 16-bit samples, as RGB).
+ * The first image of the file is read (one plane: other pages, e.g. channels of an
+ * OME-TIFF, are not read).
+ */
+public final class TiffPyramid implements TiledPyramid {
+
+	/** One image file directory: an image or a level. */
+	public static final class Ifd {
+
+		public long offset;
+		public int width, height;
+		public int tileWidth, tileHeight;
+		public boolean tiled;
+		public long[] offsets, counts;
+		public int compression = 1, predictor = 1, photometric = 1, spp = 1, bps = 1, sampleFormat = 1, planar = 1, subfileType;
+		public byte[] jpegTables;
+		public String description;
+		public double xResolution, yResolution;
+		public int resolutionUnit = 2;
+		public long[] subIfds;
+		int[] ycbcrSubsampling;
+		/* Hamamatsu NDPI: the offsets of the restart intervals in the JPEG strip, and the virtual tiles */
+		long[] mcuStarts, mcuStartsHigh;
+		Ndpi ndpi;
+
+		/* The width of the tile grid: the stored width (Philips: the image is smaller, see philipsSizes()) */
+		int storedWidth;
+
+		int tilesAcross() {
+
+			return ((storedWidth > 0 ? storedWidth : width) + tileWidth - 1) / tileWidth;
+		}
+
+		@Override
+		public String toString() {
+
+			return width + " x " + height + (tiled ? ", tiles " + tileWidth + " x " + tileHeight : ", strips of " + tileHeight + " rows") + ", "
+					+ TiffCodecs.name(compression) + ", " + spp + " x " + bps + " bit";
+		}
+	}
+
+	private final Path path;
+	private final FileChannel channel;
+	private final boolean bigTiff;
+	private final ByteOrder order;
+	private final List<Ifd> levels;
+	private final Ifd base;
+	private final int bitDepth;
+	private final TileCacheAccess cache = new TileCacheAccess(256L << 20);
+
+	private TiffPyramid(Path path, FileChannel channel, boolean bigTiff, ByteOrder order, List<Ifd> levels) {
+
+		this.path = path;
+		this.channel = channel;
+		this.bigTiff = bigTiff;
+		this.order = order;
+		this.levels = levels;
+		this.base = levels.get(0);
+		this.bitDepth = bitDepth(base);
+	}
+
+	/** Opens a TIFF file and finds its levels. */
+	public static TiffPyramid open(Path path) throws IOException {
+
+		FileChannel ch = FileChannel.open(path, StandardOpenOption.READ);
+		try {
+			ByteBuffer head = read(ch, 0, 16, ByteOrder.BIG_ENDIAN);
+			int bo = head.getShort(0) & 0xffff;
+			ByteOrder order;
+			if(bo == 0x4949)
+				order = ByteOrder.LITTLE_ENDIAN;
+			else if(bo == 0x4d4d)
+				order = ByteOrder.BIG_ENDIAN;
+			else
+				throw new IOException("Not a TIFF file: " + path.getFileName());
+			head.order(order);
+			int magic = head.getShort(2) & 0xffff;
+			boolean big;
+			long first;
+			if(magic == 42) {
+				big = false;
+				first = head.getInt(4) & 0xffffffffL;
+			} else if(magic == 43) {
+				big = true;
+				first = head.getLong(8);
+			} else
+				throw new IOException("Not a TIFF file (magic " + magic + "): " + path.getFileName());
+			/*
+			 * Hamamatsu NDPI: a classic TIFF with 64-bit offsets (files larger than 4 GB): the
+			 * first IFD offset and the next IFD offsets have 8 bytes, the high 32 bits of the tag
+			 * values follow each IFD (as tifffile reads it)
+			 */
+			boolean ndpi = !big && order == ByteOrder.LITTLE_ENDIAN && path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".ndpi");
+			if(ndpi)
+				first = head.getLong(4);
+			Parser parser = new Parser(ch, big, order, ndpi);
+			/* The main chain */
+			List<Ifd> chain = new ArrayList<>();
+			Set<Long> seen = new HashSet<>();
+			long next = first;
+			while(next != 0 && seen.add(next) && chain.size() < 100000) {
+				Ifd ifd = parser.parse(next);
+				chain.add(ifd);
+				next = parser.nextOffset;
+			}
+			if(chain.isEmpty())
+				throw new IOException("No image in " + path.getFileName());
+			Ifd b = chain.get(0);
+			List<Ifd> levels = new ArrayList<>();
+			levels.add(b);
+			if(b.subIfds != null && b.subIfds.length > 0) {
+				/* OME-TIFF and others: the levels are the SubIFDs of the first image */
+				for(long o : b.subIfds)
+					levels.add(parser.parse(o));
+			} else {
+				/* Slide scanners (e.g. SVS): smaller images of the same aspect ratio and type */
+				double aspect = (double)b.width / b.height;
+				for(int i = 1; i < chain.size(); i++) {
+					Ifd f = chain.get(i);
+					double a = (double)f.width / f.height;
+					/*
+					 * A tiled slide: images in strips that are no exact reduction are no levels (e.g. the
+					 * thumbnail of an SVS file; as in OpenSlide)
+					 */
+					double fx = (double)b.width / f.width, fy = (double)b.height / f.height;
+					boolean exact = Math.abs(fx - Math.round(fx)) < 0.02 && Math.abs(fy - fx) / fx < 0.01;
+					if(b.tiled && !f.tiled && !exact)
+						continue;
+					if(f.width < b.width && Math.abs(a - aspect) / aspect < 0.02 && f.spp == b.spp && f.bps == b.bps && f.sampleFormat == b.sampleFormat)
+						levels.add(f);
+				}
+			}
+			levels.sort(Comparator.comparingInt((Ifd f) -> -f.width));
+			/* Without equal sizes (e.g. a thumbnail of the size of a level) */
+			List<Ifd> unique = new ArrayList<>();
+			for(Ifd f : levels)
+				if(unique.isEmpty() || unique.get(unique.size() - 1).width > f.width)
+					unique.add(f);
+			check(unique.get(0));
+			philipsSizes(unique);
+			return new TiffPyramid(path, ch, big, order, unique);
+		} catch(IOException | RuntimeException e) {
+			ch.close();
+			throw e;
+		}
+	}
+
+	/*
+	 * Philips TIFF (and slides converted to it, e.g. CAMELYON16): the levels are stored with whole
+	 * tiles, larger than the image. The XML description has the pixel spacing of the whole image
+	 * extent and of each level; the image sizes follow from them (as in tifffile and OpenSlide).
+	 */
+	private static final Pattern PHILIPS_SPACING = Pattern
+			.compile("Name=\"DICOM_PIXEL_SPACING\"[^>]*>\\s*(?:&quot;|\")?([0-9.eE+-]+)(?:&quot;|\")?\\s+(?:&quot;|\")?([0-9.eE+-]+)");
+
+	private static void philipsSizes(List<Ifd> levels) {
+
+		String d = levels.get(0).description;
+		if(d == null || !d.contains("DPUfsImport"))
+			return;
+		Matcher m = PHILIPS_SPACING.matcher(d);
+		List<double[]> spacing = new ArrayList<>();
+		while(m.find())
+			spacing.add(new double[]{Double.parseDouble(m.group(1)), Double.parseDouble(m.group(2))});
+		if(spacing.size() < 2)
+			return;
+		/* x, y spacing (as tifffile); the first is the whole extent */
+		Ifd b = levels.get(0);
+		double extentX = b.width * spacing.get(0)[0], extentY = b.height * spacing.get(0)[1];
+		int s = 1;
+		for(Ifd f : levels) {
+			if(!f.tiled || s >= spacing.size())
+				break;
+			int w = (int)Math.ceil(extentX / spacing.get(s)[0] - 1e-6), h = (int)Math.ceil(extentY / spacing.get(s)[1] - 1e-6);
+			s++;
+			if(w <= 0 || h <= 0 || w > f.width || h > f.height)
+				continue;
+			f.storedWidth = f.width;
+			f.width = w;
+			f.height = h;
+		}
+	}
+
+	/** Philips TIFF: the pixel size of level 0 in µm (DICOM_PIXEL_SPACING in mm), or null. */
+	private double[] philipsPixelSize() {
+
+		String d = base.description;
+		if(d == null || !d.contains("DPUfsImport"))
+			return null;
+		Matcher m = PHILIPS_SPACING.matcher(d);
+		if(!(m.find() && m.find()))
+			return null;
+		return new double[]{Double.parseDouble(m.group(1)) * 1000, Double.parseDouble(m.group(2)) * 1000};
+	}
+
+	private static void check(Ifd f) throws IOException {
+
+		if(!TiffCodecs.isSupported(f.compression))
+			throw new IOException("Unsupported compression: " + TiffCodecs.name(f.compression));
+		if(f.planar == 2 && f.spp > 1)
+			throw new IOException("Separate color planes (PlanarConfiguration 2) are not supported");
+		if(f.bps != 8 && f.bps != 16 && f.bps != 32)
+			throw new IOException("Unsupported bits per sample: " + f.bps);
+		if(f.offsets == null || f.counts == null)
+			throw new IOException("No tile or strip offsets");
+	}
+
+	private static int bitDepth(Ifd f) {
+
+		if(f.spp >= 3 && (f.photometric == 2 || f.photometric == 6 || f.compression == TiffCodecs.JPEG))
+			return 24;
+		if(f.bps == 8)
+			return 8;
+		if(f.bps == 16)
+			return 16;
+		return 32;
+	}
+
+	private static ByteBuffer read(FileChannel ch, long pos, int n, ByteOrder order) throws IOException {
+
+		ByteBuffer b = ByteBuffer.allocate(n).order(order);
+		while(b.hasRemaining()) {
+			int r = ch.read(b, pos + b.position());
+			if(r < 0)
+				break;
+		}
+		b.flip();
+		return b;
+	}
+
+	/* Reads the IFDs */
+	private static final class Parser {
+
+		final FileChannel ch;
+		final boolean big;
+		final ByteOrder order;
+		final boolean ndpi;
+		long nextOffset;
+
+		Parser(FileChannel ch, boolean big, ByteOrder order, boolean ndpi) {
+
+			this.ch = ch;
+			this.big = big;
+			this.order = order;
+			this.ndpi = ndpi;
+		}
+
+		Ifd parse(long offset) throws IOException {
+
+			Ifd f = new Ifd();
+			f.offset = offset;
+			int countSize = big ? 8 : 2, entrySize = big ? 20 : 12;
+			ByteBuffer cb = read(ch, offset, countSize, order);
+			long n = big ? cb.getLong() : cb.getShort() & 0xffff;
+			if(n <= 0 || n > 100000)
+				throw new IOException("Invalid IFD at " + offset);
+			int nextSize = big || ndpi ? 8 : 4;
+			ByteBuffer b = read(ch, offset + countSize, (int)(n * entrySize + nextSize + (ndpi ? 4 * n : 0)), order);
+			int highAt = (int)(n * entrySize) + nextSize; // NDPI: the high 32 bits of the values
+			for(int i = 0; i < n; i++) {
+				int p = i * entrySize;
+				int tag = b.getShort(p) & 0xffff;
+				int type = b.getShort(p + 2) & 0xffff;
+				long count = big ? b.getLong(p + 4) : b.getInt(p + 4) & 0xffffffffL;
+				int valueSize = typeSize(type);
+				long total = count * valueSize;
+				int inline = big ? 8 : 4;
+				long high = ndpi ? b.getInt(highAt + 4 * i) & 0xffffffffL : 0;
+				ByteBuffer v;
+				if(total <= inline && high != 0 && count == 1 && (type == 4 || type == 13)) {
+					/* NDPI: a LONG beyond 4 GB (e.g. the offset of a strip) */
+					v = ByteBuffer.allocate(8).order(order);
+					v.putLong(0, (b.getInt(p + 8) & 0xffffffffL) | high << 32);
+					type = 16;
+				} else if(total <= inline) {
+					v = b.duplicate().order(order);
+					v.position(p + (big ? 12 : 8));
+					v = v.slice().order(order);
+				} else {
+					long at = big ? b.getLong(p + 12) : (b.getInt(p + 8) & 0xffffffffL) | high << 32;
+					if(total > Integer.MAX_VALUE)
+						throw new IOException("TIFF tag too large: " + tag);
+					v = read(ch, at, (int)total, order);
+				}
+				apply(f, tag, type, (int)count, v);
+			}
+			int end = (int)(n * entrySize);
+			nextOffset = big || ndpi ? b.getLong(end) : b.getInt(end) & 0xffffffffL;
+			if(f.tileWidth == 0 || f.tileHeight == 0) {
+				/* Strips: tiles of the image width and RowsPerStrip rows */
+				f.tiled = false;
+				f.tileWidth = f.width;
+				if(f.tileHeight == 0 || f.tileHeight > f.height)
+					f.tileHeight = f.height;
+			} else
+				f.tiled = true;
+			if(f.compression == TiffCodecs.JPEG && f.mcuStarts != null && f.offsets != null && f.offsets.length == 1)
+				Ndpi.setup(ch, order, f);
+			return f;
+		}
+
+		static int typeSize(int type) {
+
+			switch(type) {
+				case 1: // BYTE
+				case 2: // ASCII
+				case 6: // SBYTE
+				case 7: // UNDEFINED
+					return 1;
+				case 3: // SHORT
+				case 8: // SSHORT
+					return 2;
+				case 4: // LONG
+				case 9: // SLONG
+				case 11: // FLOAT
+				case 13: // IFD
+					return 4;
+				case 5: // RATIONAL
+				case 10: // SRATIONAL
+				case 12: // DOUBLE
+				case 16: // LONG8
+				case 17: // SLONG8
+				case 18: // IFD8
+					return 8;
+				default:
+					return 1;
+			}
+		}
+
+		static long[] longs(int type, int count, ByteBuffer v) {
+
+			long[] a = new long[count];
+			for(int i = 0; i < count; i++) {
+				switch(type) {
+					case 1:
+					case 7:
+						a[i] = v.get(i) & 255;
+						break;
+					case 3:
+						a[i] = v.getShort(i * 2) & 0xffff;
+						break;
+					case 4:
+					case 13:
+						a[i] = v.getInt(i * 4) & 0xffffffffL;
+						break;
+					case 16:
+					case 18:
+						a[i] = v.getLong(i * 8);
+						break;
+					default:
+						a[i] = v.getInt(i * 4);
+				}
+			}
+			return a;
+		}
+
+		static double rational(int type, ByteBuffer v) {
+
+			if(type == 5) {
+				long num = v.getInt(0) & 0xffffffffL, den = v.getInt(4) & 0xffffffffL;
+				return den == 0 ? 0 : (double)num / den;
+			}
+			if(type == 12)
+				return v.getDouble(0);
+			return longs(type, 1, v)[0];
+		}
+
+		static void apply(Ifd f, int tag, int type, int count, ByteBuffer v) {
+
+			switch(tag) {
+				case 254:
+					f.subfileType = (int)longs(type, 1, v)[0];
+					break;
+				case 256:
+					f.width = (int)longs(type, 1, v)[0];
+					break;
+				case 257:
+					f.height = (int)longs(type, 1, v)[0];
+					break;
+				case 258:
+					f.bps = (int)longs(type, 1, v)[0];
+					break;
+				case 259:
+					f.compression = (int)longs(type, 1, v)[0];
+					break;
+				case 262:
+					f.photometric = (int)longs(type, 1, v)[0];
+					break;
+				case 270: {
+					byte[] s = new byte[count];
+					v.get(0, s);
+					String d = new String(s, java.nio.charset.StandardCharsets.UTF_8).replace("\0", "");
+					/* Some writers add a second description: both are kept */
+					f.description = f.description == null ? d : f.description + "\n" + d;
+					break;
+				}
+				case 273:
+				case 324:
+					f.offsets = longs(type, count, v);
+					break;
+				case 277:
+					f.spp = (int)longs(type, 1, v)[0];
+					break;
+				case 278:
+					f.tileHeight = f.tiled ? f.tileHeight : (int)Math.min(Integer.MAX_VALUE, longs(type, 1, v)[0]);
+					break;
+				case 279:
+				case 325:
+					f.counts = longs(type, count, v);
+					break;
+				case 282:
+					f.xResolution = rational(type, v);
+					break;
+				case 283:
+					f.yResolution = rational(type, v);
+					break;
+				case 284:
+					f.planar = (int)longs(type, 1, v)[0];
+					break;
+				case 296:
+					f.resolutionUnit = (int)longs(type, 1, v)[0];
+					break;
+				case 317:
+					f.predictor = (int)longs(type, 1, v)[0];
+					break;
+				case 322:
+					f.tileWidth = (int)longs(type, 1, v)[0];
+					f.tiled = true;
+					break;
+				case 323:
+					f.tileHeight = (int)longs(type, 1, v)[0];
+					f.tiled = true;
+					break;
+				case 330:
+					f.subIfds = longs(type, count, v);
+					break;
+				case 339:
+					f.sampleFormat = (int)longs(type, 1, v)[0];
+					break;
+				case 347: {
+					byte[] s = new byte[count];
+					v.get(0, s);
+					f.jpegTables = s;
+					break;
+				}
+				case 65426: // NDPI McuStarts
+					f.mcuStarts = longs(type, count, v);
+					break;
+				case 65432: // NDPI McuStartsHighBytes (files larger than 4 GB)
+					f.mcuStartsHigh = longs(type, count, v);
+					break;
+				case 530: {
+					long[] s = longs(type, Math.min(count, 2), v);
+					f.ycbcrSubsampling = new int[]{(int)s[0], s.length > 1 ? (int)s[1] : 1};
+					break;
+				}
+				default:
+			}
+		}
+	}
+
+	public Path getPath() {
+
+		return path;
+	}
+
+	public boolean isBigTiff() {
+
+		return bigTiff;
+	}
+
+	public Ifd getIfd(int level) {
+
+		return levels.get(level);
+	}
+
+	@Override
+	public int getLevelCount() {
+
+		return levels.size();
+	}
+
+	@Override
+	public int getWidth(int level) {
+
+		return levels.get(level).width;
+	}
+
+	@Override
+	public int getHeight(int level) {
+
+		return levels.get(level).height;
+	}
+
+	@Override
+	public int getTileWidth(int level) {
+
+		return levels.get(level).tileWidth;
+	}
+
+	@Override
+	public int getTileHeight(int level) {
+
+		return levels.get(level).tileHeight;
+	}
+
+	@Override
+	public int getBitDepth() {
+
+		return bitDepth;
+	}
+
+	/** True for 16-bit signed data (shifted by 32768, see ImageJ's signed 16-bit calibration). */
+	public boolean isSigned16() {
+
+		return bitDepth == 16 && base.sampleFormat == 2;
+	}
+
+	@Override
+	public Tile getCachedTile(int level, int t, int c, int z, int tileX, int tileY) {
+
+		return cache.get(level, tileX, tileY);
+	}
+
+	@Override
+	public Tile readTile(int level, int t, int c, int z, int tileX, int tileY) throws IOException {
+
+		Tile tile = cache.get(level, tileX, tileY);
+		if(tile != null)
+			return tile;
+		Ifd f = levels.get(level);
+		if(f.ndpi != null) {
+			Object px = f.ndpi.readTile(this, f, tileX, tileY);
+			tile = new Tile(tileX * f.tileWidth, tileY * f.tileHeight, f.tileWidth, f.tileHeight, px);
+			cache.put(level, tileX, tileY, tile, (long)f.tileWidth * f.tileHeight * Math.max(1, bitDepth / 8));
+			return tile;
+		}
+		int index = f.tiled ? tileY * f.tilesAcross() + tileX : tileY;
+		if(index >= f.offsets.length)
+			throw new IOException("No tile " + tileX + ", " + tileY + " in level " + level);
+		int x = tileX * f.tileWidth, y = tileY * f.tileHeight;
+		/* The rows of the tile or strip (the last strip may be shorter) */
+		int rows = f.tiled ? f.tileHeight : Math.min(f.tileHeight, f.height - y);
+		Object pixels;
+		long count = f.counts[index];
+		if(f.offsets[index] == 0 || count == 0)
+			pixels = PyramidPixels.empty(bitDepth, f.tileWidth * rows);
+		else {
+			byte[] data = read(channel, f.offsets[index], (int)count, order).array();
+			pixels = decode(f, data, f.tileWidth, rows);
+		}
+		tile = new Tile(x, y, f.tileWidth, rows, pixels);
+		cache.put(level, tileX, tileY, tile, (long)f.tileWidth * rows * Math.max(1, bitDepth / 8));
+		return tile;
+	}
+
+	/* For Ndpi: bytes of the file, a decoded JPEG in ImageJ form */
+	byte[] readBytes(long pos, int n) throws IOException {
+
+		return read(channel, pos, n, order).array();
+	}
+
+	Object jpegPixels(Ifd f, byte[] jpeg, int w, int rows) throws IOException {
+
+		return fromJpeg(f, TiffCodecs.decodeJpeg(null, jpeg), w, rows);
+	}
+
+	/* The pixels of a tile or strip (w x rows) in ImageJ form */
+	private Object decode(Ifd f, byte[] data, int w, int rows) throws IOException {
+
+		int n = w * rows;
+		if(f.compression == TiffCodecs.JPEG)
+			return fromJpeg(f, TiffCodecs.decodeJpeg(f.jpegTables, data), w, rows);
+		int bytesPerSample = f.bps / 8;
+		byte[] raw = TiffCodecs.decompress(f.compression, data, n * f.spp * bytesPerSample);
+		if(f.bps == 8) {
+			if(f.predictor == 2)
+				TiffCodecs.unpredict8(raw, w, rows, f.spp);
+			if(bitDepth == 24) {
+				int[] rgb = new int[n];
+				for(int i = 0; i < n; i++) {
+					int k = i * f.spp;
+					rgb[i] = 0xff000000 | (raw[k] & 255) << 16 | (raw[k + 1] & 255) << 8 | (raw[k + 2] & 255);
+				}
+				if(f.photometric == 6)
+					PyramidPixels.ycbcrToRgb(rgb);
+				return rgb;
+			}
+			byte[] px = f.spp == 1 ? (raw.length == n ? raw : java.util.Arrays.copyOf(raw, n)) : new byte[n];
+			if(f.spp > 1)
+				for(int i = 0; i < n; i++)
+					px[i] = raw[i * f.spp];
+			if(f.photometric == 0)
+				for(int i = 0; i < n; i++)
+					px[i] = (byte)~px[i];
+			if(f.sampleFormat == 2)
+				for(int i = 0; i < n; i++)
+					px[i] = (byte)(px[i] + 128);
+			return px;
+		}
+		ByteBuffer bb = ByteBuffer.wrap(raw).order(order);
+		if(f.bps == 16) {
+			short[] s = new short[n * f.spp];
+			bb.asShortBuffer().get(s, 0, Math.min(s.length, raw.length / 2));
+			if(f.predictor == 2)
+				TiffCodecs.unpredict16(s, w, rows, f.spp);
+			if(bitDepth == 24) {
+				int[] rgb = new int[n];
+				for(int i = 0; i < n; i++) {
+					int k = i * f.spp;
+					rgb[i] = 0xff000000 | ((s[k] & 0xffff) >> 8) << 16 | ((s[k + 1] & 0xffff) >> 8) << 8 | ((s[k + 2] & 0xffff) >> 8);
+				}
+				return rgb;
+			}
+			short[] px = f.spp == 1 ? s : new short[n];
+			if(f.spp > 1)
+				for(int i = 0; i < n; i++)
+					px[i] = s[i * f.spp];
+			if(f.sampleFormat == 2)
+				for(int i = 0; i < n; i++)
+					px[i] = (short)(px[i] + 32768);
+			return px;
+		}
+		/* 32-bit: float, or integers as float */
+		float[] px = new float[n];
+		if(f.sampleFormat == 3) {
+			float[] v;
+			if(f.predictor == 3)
+				v = TiffCodecs.unpredictFloat(raw, w, rows, f.spp);
+			else {
+				v = new float[n * f.spp];
+				bb.asFloatBuffer().get(v, 0, Math.min(v.length, raw.length / 4));
+			}
+			for(int i = 0; i < n; i++)
+				px[i] = v[i * f.spp];
+		} else {
+			int[] v = new int[n * f.spp];
+			bb.asIntBuffer().get(v, 0, Math.min(v.length, raw.length / 4));
+			if(f.predictor == 2)
+				TiffCodecs.unpredict32(v, w, rows, f.spp);
+			boolean unsigned = f.sampleFormat != 2;
+			for(int i = 0; i < n; i++)
+				px[i] = unsigned ? (float)(v[i * f.spp] & 0xffffffffL) : v[i * f.spp];
+		}
+		return px;
+	}
+
+	/* A decoded JPEG: 1 band gray, 3 bands RGB or YCbCr (converted) */
+	private Object fromJpeg(Ifd f, Raster r, int w, int rows) {
+
+		int n = w * rows;
+		int rw = Math.min(w, r.getWidth()), rh = Math.min(rows, r.getHeight());
+		int bands = r.getNumBands();
+		if(bitDepth != 24) {
+			byte[] px = new byte[n];
+			int[] row = new int[rw];
+			for(int y = 0; y < rh; y++) {
+				r.getSamples(r.getMinX(), r.getMinY() + y, rw, 1, 0, row);
+				for(int x = 0; x < rw; x++)
+					px[y * w + x] = (byte)row[x];
+			}
+			return px;
+		}
+		int[] rgb = new int[n];
+		int[] a = new int[rw], b = new int[rw], c = new int[rw];
+		for(int y = 0; y < rh; y++) {
+			r.getSamples(r.getMinX(), r.getMinY() + y, rw, 1, 0, a);
+			r.getSamples(r.getMinX(), r.getMinY() + y, rw, 1, Math.min(1, bands - 1), b);
+			r.getSamples(r.getMinX(), r.getMinY() + y, rw, 1, Math.min(2, bands - 1), c);
+			for(int x = 0; x < rw; x++)
+				rgb[y * w + x] = 0xff000000 | (a[x] & 255) << 16 | (b[x] & 255) << 8 | (c[x] & 255);
+		}
+		/* readRaster gives the components as coded: YCbCr (photometric 6, the default of JPEG in TIFF) is converted */
+		if(f.photometric == 6 || (f.photometric != 2 && bands == 3 && !rgbComponentIds(f)))
+			PyramidPixels.ycbcrToRgb(rgb);
+		return rgb;
+	}
+
+	/* Photometric RGB: the JPEG holds RGB (e.g. Aperio), no conversion */
+	private static boolean rgbComponentIds(Ifd f) {
+
+		return f.photometric == 2;
+	}
+
+	/** The pixel size of level 0 (in µm if known), and its unit; from OME-XML, an SVS description or the resolution tags. */
+	public double[] getPixelSize() {
+
+		double[] philips = philipsPixelSize();
+		if(philips != null)
+			return philips;
+		String d = base.description;
+		if(d != null) {
+			Matcher m = Pattern.compile("PhysicalSizeX=\"([0-9.eE+-]+)\"").matcher(d);
+			Matcher my = Pattern.compile("PhysicalSizeY=\"([0-9.eE+-]+)\"").matcher(d);
+			if(m.find()) {
+				double x = Double.parseDouble(m.group(1));
+				double y = my.find() ? Double.parseDouble(my.group(1)) : x;
+				return new double[]{x, y};
+			}
+			Matcher mpp = Pattern.compile("MPP\\s*=\\s*([0-9.eE+-]+)").matcher(d);
+			if(mpp.find()) {
+				double v = Double.parseDouble(mpp.group(1));
+				return new double[]{v, v};
+			}
+		}
+		if(base.xResolution > 0 && base.yResolution > 0 && base.resolutionUnit != 1) {
+			double perUnit = base.resolutionUnit == 3 ? 10000.0 : 25400.0; // µm per cm or inch
+			/* ImageJ TIFFs: "unit=..." with pixels per unit */
+			if(d != null && d.startsWith("ImageJ") && d.contains("unit=")) {
+				return new double[]{1.0 / base.xResolution, 1.0 / base.yResolution};
+			}
+			return new double[]{perUnit / base.xResolution, perUnit / base.yResolution};
+		}
+		return null;
+	}
+
+	/** The unit of getPixelSize(). */
+	public String getUnit() {
+
+		String d = base.description;
+		if(d != null) {
+			Matcher m = Pattern.compile("PhysicalSizeXUnit=\"([^\"]+)\"").matcher(d);
+			if(m.find())
+				return m.group(1).equals("um") ? "µm" : m.group(1);
+			if(d.startsWith("ImageJ")) {
+				Matcher u = Pattern.compile("unit=([^\\n]+)").matcher(d);
+				if(u.find())
+					return u.group(1).trim().replace("micron", "µm").replace("\\u00B5m", "µm");
+			}
+		}
+		return "µm";
+	}
+
+	/** A short description of the levels (for the dialog and the info). */
+	public Map<String, String> describeLevels() {
+
+		Map<String, String> m = new LinkedHashMap<>();
+		int bytes = bitDepth == 24 ? 4 : bitDepth / 8;
+		for(int i = 0; i < levels.size(); i++) {
+			Ifd f = levels.get(i);
+			m.put(String.valueOf(i), String.format(Locale.ROOT, "%d: %d x %d (%s)", i, f.width, f.height, zarrswtBytes((long)f.width * f.height * bytes)));
+		}
+		return m;
+	}
+
+	static String zarrswtBytes(long b) {
+
+		if(b >= (1L << 30))
+			return String.format(Locale.ROOT, "%.1f GB", b / (double)(1L << 30));
+		if(b >= (1L << 20))
+			return String.format(Locale.ROOT, "%.1f MB", b / (double)(1L << 20));
+		return String.format(Locale.ROOT, "%.1f KB", b / 1024.0);
+	}
+
+	@Override
+	public void clearCache() {
+
+		cache.clear();
+	}
+
+	@Override
+	public void close() {
+
+		cache.clear();
+		try {
+			channel.close();
+		} catch(IOException e) {
+			// ignore
+		}
+	}
+
+	/* An LRU cache of the tiles (level, x, y), limited by bytes */
+	private static final class TileCacheAccess {
+
+		private final long max;
+		private long bytes;
+		private final LinkedHashMap<Long, Tile> tiles = new LinkedHashMap<>(256, 0.75f, true);
+		private final Map<Long, Long> sizes = new java.util.HashMap<>();
+
+		TileCacheAccess(long max) {
+
+			this.max = max;
+		}
+
+		private static long key(int level, int x, int y) {
+
+			return ((long)level << 56) | ((long)(x & 0xfffffff) << 28) | (y & 0xfffffff);
+		}
+
+		synchronized Tile get(int level, int x, int y) {
+
+			return tiles.get(key(level, x, y));
+		}
+
+		synchronized void put(int level, int x, int y, Tile tile, long size) {
+
+			long k = key(level, x, y);
+			if(tiles.put(k, tile) == null) {
+				sizes.put(k, size);
+				bytes += size;
+			}
+			var it = tiles.entrySet().iterator();
+			while(bytes > max && it.hasNext()) {
+				long old = it.next().getKey();
+				if(old == k)
+					break;
+				it.remove();
+				Long s = sizes.remove(old);
+				bytes -= s == null ? 0 : s;
+			}
+		}
+
+		synchronized void clear() {
+
+			tiles.clear();
+			sizes.clear();
+			bytes = 0;
+		}
+	}
+}

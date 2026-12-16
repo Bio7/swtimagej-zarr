@@ -1,0 +1,18 @@
+package zarrswt;
+
+/** A tile of a pyramid level: its position and size in the level and its pixels (row stride: width). */
+public final class Tile {
+
+	public final int x, y, width, height;
+	/** byte[], short[], float[] or int[] (RGB) */
+	public final Object pixels;
+
+	public Tile(int x, int y, int width, int height, Object pixels) {
+
+		this.x = x;
+		this.y = y;
+		this.width = width;
+		this.height = height;
+		this.pixels = pixels;
+	}
+}

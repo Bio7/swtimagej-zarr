@@ -1,0 +1,40 @@
+package zarrswt;
+
+/**
+ * A multi-resolution image of tiles (a Zarr/OME-Zarr image, a tiled TIFF): level 0 is
+ * the full resolution, each further level smaller. One plane is addressed by t, c, z
+ * (0 for a source with one plane). Used by the pyramid view (see PyramidView).
+ */
+public interface TiledPyramid extends AutoCloseable {
+
+	int getLevelCount();
+
+	int getWidth(int level);
+
+	int getHeight(int level);
+
+	int getTileWidth(int level);
+
+	int getTileHeight(int level);
+
+	/** 8, 16, 32 (float) or 24 (RGB: the tiles have int[] pixels). */
+	int getBitDepth();
+
+	/** The number of z planes of a level (pyramids reduced in z have fewer at the coarser levels). */
+	default int getDepth(int level) {
+
+		return 1;
+	}
+
+	/** A tile from the cache, or null if it is not loaded (does not read). */
+	Tile getCachedTile(int level, int t, int c, int z, int tileX, int tileY);
+
+	/** Reads a tile (or takes it from the cache). Tiles at the right and bottom edges may be smaller or padded. */
+	Tile readTile(int level, int t, int c, int z, int tileX, int tileY) throws Exception;
+
+	/** Frees the cached tiles (they are read again when needed). */
+	void clearCache();
+
+	@Override
+	void close();
+}
