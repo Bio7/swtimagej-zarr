@@ -1,0 +1,281 @@
+package zarrswt;
+
+import java.awt.Color;
+import java.util.ArrayList;
+import java.util.List;
+
+import ij.CompositeImage;
+import ij.IJ;
+import ij.ImageListener;
+import ij.ImagePlus;
+import ij.ImageStack;
+import ij.Prefs;
+import ij.gui.GenericDialog;
+import ij.io.OpenDialog;
+import ij.measure.Calibration;
+import ij.plugin.PlugIn;
+import ij.process.ImageProcessor;
+import ij.process.LUT;
+
+/**
+ * Opens a Zarr image (OME-Zarr v0.4/v0.5, Zarr v2 and v3 arrays) from a folder, a zip
+ * file or an http(s) URL: a resolution level as an image in memory or as a virtual
+ * stack (planes read when shown).
+ * <p>
+ * Arguments: "folder", "zip", "url", or a location (path or URL) to open directly.
+ * Macro: {@code run("Zarr (SWT)...", "open=/data/image.zarr level=0 virtual");}
+ */
+public class Zarr_Reader implements PlugIn {
+
+	private static final String PREF = "zarrswt.";
+
+	@Override
+	public void run(String arg) {
+
+		String location = location(arg);
+		if(location == null)
+			return;
+		ZarrImage image;
+		try {
+			IJ.showStatus("Opening " + location);
+			image = ZarrImage.open(location);
+		} catch(Throwable e) {
+			IJ.error("Zarr Reader", "Can't open\n" + location + "\n \n" + message(e));
+			return;
+		} finally {
+			IJ.showStatus("");
+		}
+		Options options = options(image);
+		if(options == null) {
+			image.close();
+			return;
+		}
+		try {
+			ImagePlus imp = open(image, options.level, options.virtual);
+			if(imp != null)
+				imp.show();
+		} catch(Throwable e) {
+			IJ.error("Zarr Reader", "Can't read\n" + location + "\n \n" + message(e));
+		}
+	}
+
+	/* The location: an argument with a path or URL, the macro option "open", or a dialog */
+	private String location(String arg) {
+
+		String options = ij.Macro.getOptions();
+		if(options != null) {
+			String open = ij.Macro.getValue(options, "open", null);
+			if(open != null)
+				return open;
+		}
+		if(arg != null && !arg.isEmpty() && !arg.equals("folder") && !arg.equals("zip") && !arg.equals("url"))
+			return arg;
+		if("url".equals(arg)) {
+			GenericDialog gd = new GenericDialog("Zarr URL");
+			gd.addStringField("URL:", Prefs.get(PREF + "url", "https://"), 50);
+			gd.addMessage("The address of an OME-Zarr image or a Zarr array (http, https)");
+			gd.showDialog();
+			if(gd.wasCanceled())
+				return null;
+			String url = gd.getNextString().trim();
+			Prefs.set(PREF + "url", url);
+			return url;
+		}
+		if("zip".equals(arg)) {
+			OpenDialog od = new OpenDialog("Open Zarr Zip File");
+			return od.getPath();
+		}
+		/* A .zarr folder (the default) */
+		String dir = IJ.getDirectory("Choose a Zarr Folder (.zarr)");
+		return dir;
+	}
+
+	static final class Options {
+
+		int level;
+		boolean virtual;
+	}
+
+	private Options options(ZarrImage image) {
+
+		/* Macro: "level=N" (a number) and "virtual" */
+		String macro = ij.Macro.getOptions();
+		if(macro != null) {
+			Options o = new Options();
+			o.level = (int)ij.util.Tools.parseDouble(ij.Macro.getValue(macro, "level", "0"), 0);
+			o.level = Math.max(0, Math.min(image.getLevels().size() - 1, o.level));
+			o.virtual = macro.contains("virtual");
+			return o;
+		}
+		List<String> labels = new ArrayList<>(image.describeLevels().values());
+		ZarrImage.Level base = image.getLevel(0);
+		long baseBytes = base.planeBytes(image.getBytesPerPixel()) * base.size(ZarrImage.C) * base.size(ZarrImage.Z) * base.size(ZarrImage.T);
+		boolean bigger = baseBytes > IJ.maxMemory() / 4;
+		GenericDialog gd = new GenericDialog("Zarr Reader");
+		gd.addMessage(image.getName() + "\n" + (image.isOme() ? "OME-Zarr" : "Zarr array") + ", " + image.getDataTypeName() + ", "
+				+ labels.size() + (labels.size() == 1 ? " resolution level" : " resolution levels"));
+		gd.addChoice("Level:", labels.toArray(new String[0]), labels.get(0));
+		gd.addCheckbox("Virtual stack (planes read when shown)", Prefs.get(PREF + "virtual", bigger));
+		gd.addMessage("Level 0 is the full resolution. A virtual stack opens at once and\nneeds only the memory of the shown plane.");
+		gd.showDialog();
+		if(gd.wasCanceled())
+			return null;
+		Options o = new Options();
+		o.level = gd.getNextChoiceIndex();
+		o.virtual = gd.getNextBoolean();
+		Prefs.set(PREF + "virtual", o.virtual);
+		if(ij.plugin.frame.Recorder.record) {
+			ij.plugin.frame.Recorder.setCommand(null);
+			ij.plugin.frame.Recorder.recordString("call(\"zarrswt.Zarr_Reader.open\", \"" + image.getLocation().replace("\\", "/") + "\", \"" + o.level
+					+ "\", \"" + o.virtual + "\");\n");
+		}
+		return o;
+	}
+
+	/**
+	 * For macros: {@code call("zarrswt.Zarr_Reader.open", location, level, virtual);}
+	 * opens and shows a level of a Zarr image (location: a folder, zip file or URL;
+	 * virtual: "true" or "false"). Returns the title of the image or an error message.
+	 */
+	public static String open(String location, String level, String virtual) {
+
+		try {
+			ZarrImage image = ZarrImage.open(location);
+			int l = Math.max(0, Math.min(image.getLevels().size() - 1, (int)ij.util.Tools.parseDouble(level, 0)));
+			ImagePlus imp = open(image, l, Boolean.parseBoolean(virtual));
+			if(imp == null) {
+				image.close();
+				return "";
+			}
+			imp.show();
+			return imp.getTitle();
+		} catch(Throwable e) {
+			IJ.log("Zarr Reader: " + location + ": " + message(e));
+			return "Error: " + message(e);
+		}
+	}
+
+	/** Opens a level of a Zarr image as an ImagePlus (virtual or in memory), calibrated, with the channel colors. */
+	public static ImagePlus open(ZarrImage image, int level, boolean virtual) throws Exception {
+
+		ZarrImage.Level l = image.getLevel(level);
+		int w = l.size(ZarrImage.X), h = l.size(ZarrImage.Y);
+		int nc = l.size(ZarrImage.C), nz = l.size(ZarrImage.Z), nt = l.size(ZarrImage.T);
+		String title = image.getName() + (image.getLevels().size() > 1 ? " (level " + level + ")" : "");
+		ImageStack stack;
+		if(virtual)
+			stack = new ZarrVirtualStack(image, level);
+		else {
+			long bytes = l.planeBytes(image.getBytesPerPixel()) * nc * nz * nt;
+			if(bytes > IJ.maxMemory() - IJ.currentMemory()) {
+				IJ.error("Zarr Reader", "Not enough memory for " + ZarrImage.bytes(bytes) + ": open it as a virtual stack or a lower level.");
+				return null;
+			}
+			stack = new ImageStack(w, h);
+			int n = nc * nz * nt, i = 0;
+			for(int t = 0; t < nt; t++) {
+				for(int z = 0; z < nz; z++) {
+					for(int c = 0; c < nc; c++) {
+						IJ.showProgress(i++, n);
+						IJ.showStatus("Reading plane " + i + "/" + n);
+						ImageProcessor ip = ZarrVirtualStack.processor(image.readPlane(level, t, c, z), w, h);
+						String label = nc > 1 && c < image.getChannels().size() ? image.getChannels().get(c).label : null;
+						stack.addSlice(label, ip);
+					}
+				}
+			}
+			IJ.showProgress(1.0);
+			IJ.showStatus("");
+		}
+		ImagePlus imp = new ImagePlus(title, stack);
+		imp.setDimensions(nc, nz, nt);
+		if(nc > 1 || nt > 1)
+			imp.setOpenAsHyperStack(true);
+		Calibration cal = imp.getCalibration();
+		if(image.isSigned16())
+			cal.setSigned16BitCalibration();
+		cal.pixelWidth = l.scale[0];
+		cal.pixelHeight = l.scale[1];
+		cal.pixelDepth = l.scale[2];
+		cal.setXUnit(image.getUnitXY());
+		cal.setYUnit(image.getUnitXY());
+		cal.setZUnit(image.getUnitZ());
+		if(nt > 1) {
+			cal.frameInterval = image.getFrameInterval();
+			cal.setTimeUnit(image.getUnitT());
+		}
+		double offset = image.isSigned16() ? 32768 : 0;
+		if(nc > 1) {
+			CompositeImage ci = new CompositeImage(imp, IJ.COMPOSITE);
+			for(int c = 0; c < nc && c < image.getChannels().size(); c++) {
+				ZarrImage.Channel ch = image.getChannels().get(c);
+				LUT lut = ch.color >= 0 ? LUT.createLutFromColor(new Color(ch.color)) : ci.getChannelLut(c + 1);
+				if(!Double.isNaN(ch.start) && !Double.isNaN(ch.end) && ch.end > ch.start)
+					lut.min = ch.start + offset;
+				if(!Double.isNaN(ch.start) && !Double.isNaN(ch.end) && ch.end > ch.start)
+					lut.max = ch.end + offset;
+				ci.setChannelLut(lut, c + 1);
+			}
+			imp = ci;
+		} else if(!image.getChannels().isEmpty()) {
+			ZarrImage.Channel ch = image.getChannels().get(0);
+			if(!Double.isNaN(ch.start) && !Double.isNaN(ch.end) && ch.end > ch.start)
+				imp.setDisplayRange(ch.start + offset, ch.end + offset);
+			else
+				imp.resetDisplayRange();
+		}
+		imp.setProperty("Info", info(image, level));
+		/* For a pyramid view later: the image with all its levels */
+		imp.setProperty("ZarrImage", image);
+		closeWith(imp, image);
+		return imp;
+	}
+
+	/* The store is closed when the image is closed */
+	private static void closeWith(ImagePlus imp, ZarrImage image) {
+
+		ImagePlus.addImageListener(new ImageListener() {
+
+			@Override
+			public void imageOpened(ImagePlus i) {
+
+			}
+
+			@Override
+			public void imageUpdated(ImagePlus i) {
+
+			}
+
+			@Override
+			public void imageClosed(ImagePlus i) {
+
+				if(i == imp) {
+					ImagePlus.removeImageListener(this);
+					image.close();
+				}
+			}
+		});
+	}
+
+	static String info(ZarrImage image, int level) {
+
+		StringBuilder sb = new StringBuilder();
+		sb.append("Zarr location: ").append(image.getLocation()).append('\n');
+		sb.append("Format: ").append(image.isOme() ? "OME-Zarr" : "Zarr array").append('\n');
+		sb.append("Data type: ").append(image.getDataTypeName()).append('\n');
+		sb.append("Opened level: ").append(level).append('\n');
+		for(String s : image.describeLevels().values())
+			sb.append("Level ").append(s).append('\n');
+		for(int c = 0; c < image.getChannels().size(); c++)
+			sb.append("Channel ").append(c + 1).append(": ").append(image.getChannels().get(c).label).append('\n');
+		return sb.toString();
+	}
+
+	private static String message(Throwable e) {
+
+		if(e instanceof NoClassDefFoundError || e instanceof ClassNotFoundException)
+			return "A library is missing: " + e.getMessage() + "\nCopy the jars of the release into plugins/jars and restart.";
+		String m = e.getMessage();
+		return e.getClass().getSimpleName() + (m != null ? ": " + m : "");
+	}
+}

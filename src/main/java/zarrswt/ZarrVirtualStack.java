@@ -1,0 +1,96 @@
+package zarrswt;
+
+import ij.IJ;
+import ij.VirtualStack;
+import ij.process.ByteProcessor;
+import ij.process.FloatProcessor;
+import ij.process.ImageProcessor;
+import ij.process.ShortProcessor;
+
+/**
+ * The planes of one level of a Zarr image, read when they are shown. The slices are
+ * in ImageJ's hyperstack order (channel, z, time).
+ */
+public class ZarrVirtualStack extends VirtualStack {
+
+	private final ZarrImage image;
+	private final int level, channels, slices, frames;
+
+	public ZarrVirtualStack(ZarrImage image, int level) {
+
+		super(image.getLevel(level).size(ZarrImage.X), image.getLevel(level).size(ZarrImage.Y));
+		this.image = image;
+		this.level = level;
+		ZarrImage.Level l = image.getLevel(level);
+		this.channels = l.size(ZarrImage.C);
+		this.slices = l.size(ZarrImage.Z);
+		this.frames = l.size(ZarrImage.T);
+		setBitDepth(image.getBitDepth());
+	}
+
+	public ZarrImage getZarrImage() {
+
+		return image;
+	}
+
+	public int getLevel() {
+
+		return level;
+	}
+
+	@Override
+	public int getSize() {
+
+		return channels * slices * frames;
+	}
+
+	@Override
+	public ImageProcessor getProcessor(int n) {
+
+		int i = n - 1;
+		int c = i % channels;
+		int z = (i / channels) % slices;
+		int t = i / (channels * slices);
+		int w = getWidth(), h = getHeight();
+		try {
+			Object pixels = image.readPlane(level, t, c, z);
+			return processor(pixels, w, h);
+		} catch(Exception e) {
+			IJ.log("Zarr: " + e);
+			return processor(null, w, h);
+		}
+	}
+
+	static ImageProcessor processor(Object pixels, int w, int h) {
+
+		if(pixels instanceof byte[])
+			return new ByteProcessor(w, h, (byte[])pixels);
+		if(pixels instanceof short[])
+			return new ShortProcessor(w, h, (short[])pixels, null);
+		if(pixels instanceof float[])
+			return new FloatProcessor(w, h, (float[])pixels);
+		return new ByteProcessor(w, h);
+	}
+
+	@Override
+	public Object getPixels(int n) {
+
+		return getProcessor(n).getPixels();
+	}
+
+	@Override
+	public String getSliceLabel(int n) {
+
+		int i = n - 1;
+		int c = i % channels;
+		if(channels > 1 && c < image.getChannels().size())
+			return image.getChannels().get(c).label;
+		return null;
+	}
+
+	@Override
+	public void deleteSlice(int n) {
+
+		throw new IllegalArgumentException("A Zarr virtual stack can't delete slices");
+	}
+}
