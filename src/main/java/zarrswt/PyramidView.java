@@ -162,7 +162,7 @@ public class PyramidView implements ViewportProvider {
 	@Override
 	public double getMaxDetail() {
 
-		return (double)pyramid.getWidth(0) / pyramid.getWidth(overview);
+		return PyramidTools.ratio(pyramid, 0, overview, true);
 	}
 
 	/**
@@ -183,12 +183,12 @@ public class PyramidView implements ViewportProvider {
 
 		if(closed)
 			return null;
-		double fx = x * pyramid.getWidth(0) / pyramid.getWidth(overview), fy = y * pyramid.getHeight(0) / pyramid.getHeight(overview);
+		double fx = PyramidTools.toLevel(pyramid, 0, overview, x, true), fy = PyramidTools.toLevel(pyramid, 0, overview, y, false);
 		/* The finest level with a loaded tile at the position */
 		for(int l = 0; l < overview; l++) {
 			int lw = pyramid.getWidth(l), lh = pyramid.getHeight(l);
-			int lx = (int)Math.min(lw - 1, Math.max(0, Math.floor(x * lw / pyramid.getWidth(overview))));
-			int ly = (int)Math.min(lh - 1, Math.max(0, Math.floor(y * lh / pyramid.getHeight(overview))));
+			int lx = (int)Math.min(lw - 1, Math.max(0, Math.floor(PyramidTools.toLevel(pyramid, l, overview, x, true))));
+			int ly = (int)Math.min(lh - 1, Math.max(0, Math.floor(PyramidTools.toLevel(pyramid, l, overview, y, false))));
 			Tile tile = pyramid.getCachedTile(l, t, c, levelZ(l, z), lx / pyramid.getTileWidth(l), ly / pyramid.getTileHeight(l));
 			if(tile == null)
 				continue;
@@ -202,7 +202,7 @@ public class PyramidView implements ViewportProvider {
 				v = rgb[k];
 			else
 				v = ((float[])tile.pixels)[k];
-			return new double[]{v, Math.floor(fx), Math.floor(fy), (double)lw / pyramid.getWidth(overview)};
+			return new double[]{v, Math.floor(fx), Math.floor(fy), PyramidTools.ratio(pyramid, l, overview, true)};
 		}
 		/* The image (the overview level) */
 		ImageProcessor ip = imp.getProcessor();
@@ -227,7 +227,7 @@ public class PyramidView implements ViewportProvider {
 		int level = overview;
 		for(int l = overview; l >= 0; l--) {
 			level = l;
-			if((double)pyramid.getWidth(l) / pyramid.getWidth(overview) >= density - 1e-6)
+			if(PyramidTools.ratio(pyramid, l, overview, true) >= density - 1e-6)
 				break;
 		}
 		lastLevel = level;
@@ -256,8 +256,8 @@ public class PyramidView implements ViewportProvider {
 
 		int z = levelZ(l, zImage);
 
-		double sx = (double)pyramid.getWidth(l) / pyramid.getWidth(overview);
-		double sy = (double)pyramid.getHeight(l) / pyramid.getHeight(overview);
+		double sx = PyramidTools.ratio(pyramid, l, overview, true);
+		double sy = PyramidTools.ratio(pyramid, l, overview, false);
 		int lw = pyramid.getWidth(l), lh = pyramid.getHeight(l);
 		int tw = pyramid.getTileWidth(l), th = pyramid.getTileHeight(l);
 		int[] xs = new int[vw];

@@ -253,6 +253,13 @@ public final class FitsPyramid implements TiledPyramid {
 		return ceilDiv(height, 1 << level);
 	}
 
+	/* Level k is every 2^k-th pixel: exactly 2^k level-0 pixels per pixel */
+	@Override
+	public double[] getDownsample(int level) {
+
+		return new double[]{1 << level, 1 << level};
+	}
+
 	@Override
 	public int getTileWidth(int level) {
 

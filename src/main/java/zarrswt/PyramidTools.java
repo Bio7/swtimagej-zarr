@@ -44,7 +44,28 @@ public final class PyramidTools {
 
 		TiledPyramid p = view.getPyramid();
 		int o = view.getOverviewLevel();
-		return new double[]{(double)p.getWidth(level) / p.getWidth(o), (double)p.getHeight(level) / p.getHeight(o)};
+		return new double[]{ratio(p, level, o, true), ratio(p, level, o, false)};
+	}
+
+	/**
+	 * Pixels of level l per pixel of level o along x (or y): from getDownsample() if the pyramid
+	 * gives it, else the ratio of the widths (heights).
+	 */
+	public static double ratio(TiledPyramid p, int l, int o, boolean x) {
+
+		double[] dl = p.getDownsample(l), d0 = p.getDownsample(o);
+		if(dl == null || d0 == null)
+			return x ? (double)p.getWidth(l) / p.getWidth(o) : (double)p.getHeight(l) / p.getHeight(o);
+		return x ? d0[0] / dl[0] : d0[1] / dl[1];
+	}
+
+	/** A coordinate v of level o in pixels of level l (along x or y), see ratio(). */
+	public static double toLevel(TiledPyramid p, int l, int o, double v, boolean x) {
+
+		double[] dl = p.getDownsample(l), d0 = p.getDownsample(o);
+		if(dl == null || d0 == null)
+			return x ? v * p.getWidth(l) / p.getWidth(o) : v * p.getHeight(l) / p.getHeight(o);
+		return x ? v * d0[0] / dl[0] : v * d0[1] / dl[1];
 	}
 
 	/** The calibration of a level: that of the image with the pixel size of the level, the origin at (x, y) of the level. */

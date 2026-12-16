@@ -38,6 +38,15 @@ public interface TiledPyramid extends AutoCloseable {
 		return 1;
 	}
 
+	/**
+	 * Level-0 pixels per pixel of a level along x and y, if exact (e.g. levels that take every
+	 * 2^k-th pixel); null: the ratio of the widths and heights (the default).
+	 */
+	default double[] getDownsample(int level) {
+
+		return null;
+	}
+
 	/** A tile from the cache, or null if it is not loaded (does not read). */
 	Tile getCachedTile(int level, int t, int c, int z, int tileX, int tileY);
 

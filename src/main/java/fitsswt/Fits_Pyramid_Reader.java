@@ -156,7 +156,7 @@ public class Fits_Pyramid_Reader implements PlugIn {
 			cal.setSigned16BitCalibration();
 		double[] size = fits.getPixelSizeArcsec();
 		if(size != null) {
-			double f = (double)fits.getWidth(0) / w, fy = (double)fits.getHeight(0) / h;
+			double f = 1 << level, fy = 1 << level; // every 2^k-th pixel
 			cal.pixelWidth = size[0] * f;
 			cal.pixelHeight = size[1] * fy;
 			cal.setUnit("arcsec");
