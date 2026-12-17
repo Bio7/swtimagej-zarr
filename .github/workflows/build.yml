@@ -1,6 +1,6 @@
 # Builds Zarr_Reader_SWT.jar against SWTImageJ (from source, branch pyramid-view: the pyramid API
 # ij.gui.ViewportProvider) and packages it with zarr-java and its libraries. A tag v<version> (the
-# version of pom.xml) publishes a GitHub Release (pre-release) with the zip:
+# version of pom.xml) publishes a GitHub Release (marked as the latest release) with the zip:
 # git tag v0.1.0 && git push origin v0.1.0
 
 name: Build
@@ -123,7 +123,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<NOTES
-          **Pre-release (beta).** Needs an SWTImageJ with the pyramid API (branch \`$SWTIMAGEJ_REF\` of SWTImageJ, until it is released).
+          **Beta.** Needs an SWTImageJ with the pyramid API (branch \`$SWTIMAGEJ_REF\` of SWTImageJ, until it is released).
 
           **Installation:** unzip \`swtimagej-zarr-*.zip\` into the SWTImageJ folder (it contains
           \`plugins/Zarr_Reader_SWT.jar\` and zarr-java with its libraries in \`plugins/jars\`) and restart SWTImageJ.
@@ -137,4 +137,4 @@ jobs:
           (MIT, Apache-2.0, BSD), see THIRD-PARTY-NOTICES.md.
           NOTES
           gh release create "$GITHUB_REF_NAME" dist/swtimagej-zarr-*.zip dist/target/Zarr_Reader_SWT.jar --repo "$GITHUB_REPOSITORY" \
-            --title "Zarr and Slide Pyramids (SWT) $GITHUB_REF_NAME" --notes-file notes.md --generate-notes --verify-tag --prerelease
+            --title "Zarr and Slide Pyramids (SWT) $GITHUB_REF_NAME" --notes-file notes.md --generate-notes --verify-tag --latest
