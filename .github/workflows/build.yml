@@ -81,6 +81,7 @@ jobs:
           cp target/Zarr_Reader_SWT.jar dist/plugins/
           cp target/jars/*.jar dist/plugins/jars/
           cp LICENSE THIRD-PARTY-NOTICES.md README.md dist/
+          cp -r licenses dist/
           (cd dist && zip -qr "../swtimagej-zarr-$VERSION.zip" .)
           unzip -l "swtimagej-zarr-$VERSION.zip" | tail -1
 

@@ -382,9 +382,10 @@ mvn package -Pinstall-into-swtimagej -Dswtimagej.plugins=/path/to/SWTImageJ/plug
 
 ## License
 
-Eclipse Public License 2.0 (see LICENSE), also the TIFF reader. zarr-java and the libraries in
-`plugins/jars` have their own permissive licenses (MIT, Apache-2.0, BSD); see
-THIRD-PARTY-NOTICES.md. No library is under a copyleft license.
+Eclipse Public License 2.0 (see LICENSE), also the TIFF and FITS readers. zarr-java and the
+libraries in `plugins/jars` have their own permissive licenses (MIT, Apache-2.0, BSD); see
+THIRD-PARTY-NOTICES.md and the folder `licenses`. No library is under the GPL or LGPL (OkHttp
+contains the Public Suffix List data, MPL-2.0).
 
 ## Release
 
