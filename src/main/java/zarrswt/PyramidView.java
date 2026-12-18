@@ -368,7 +368,9 @@ public class PyramidView implements ViewportProvider {
 				if(!closed && pyramid.getCachedTile(l, t, c, z, tx, ty) == null)
 					pyramid.readTile(l, t, c, z, tx, ty);
 			} catch(Exception e) {
-				IJ.log("Pyramid tile " + key + ": " + e);
+				/* Closed: the waiting loads are interrupted (shutdownNow), no error */
+				if(!closed && !interrupted(e))
+					IJ.log("Pyramid tile " + key + ": " + e);
 			} finally {
 				pending.remove(key);
 			}
@@ -379,6 +381,15 @@ public class PyramidView implements ViewportProvider {
 			if(ic != null)
 				ic.repaint();
 		});
+	}
+
+	/* An interrupted load (also wrapped, e.g. in an IOException) */
+	private static boolean interrupted(Throwable e) {
+
+		for(Throwable c = e; c != null; c = c.getCause())
+			if(c instanceof InterruptedException || c instanceof java.nio.channels.ClosedByInterruptException)
+				return true;
+		return false;
 	}
 
 	/**
