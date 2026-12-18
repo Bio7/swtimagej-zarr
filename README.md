@@ -27,7 +27,7 @@ Status: prototype.
 
 With "Pyramid view" (File > Import) the image is an overview level in memory. When you zoom
 in, the window shows the finer levels, loaded in the background (centre first). This needs
-an SWTImageJ with the pyramid API (`ij.gui.ViewportProvider`, branch `pyramid-view`).
+an SWTImageJ with the pyramid API (`ij.gui.ViewportProvider`, branch `develop`).
 - Zoom: up to 4 times the full resolution, e.g. 6400% for an overview 16 times smaller.
 - Status bar: the position in pixels of the full resolution and the value of the finest
   level loaded; `(1:4)` after the value means it is from a coarser level (still loading).
@@ -43,7 +43,7 @@ an SWTImageJ with the pyramid API (`ij.gui.ViewportProvider`, branch `pyramid-vi
 - Navigator: zoomed in, a thumbnail of the whole image in the upper left corner shows the
   visible region (yellow); click or drag in it to move the view. Image > Zoom > Navigator...
   chooses where it is shown: off (ImageJ's zoom indicator), pyramid and large images (the
-  default) or all images. The navigator is part of SWTImageJ (branch `pyramid-view`).
+  default) or all images. The navigator is part of SWTImageJ (branch `develop`).
 
 ## Tested with real slides
 
@@ -417,7 +417,7 @@ With the command: `run("Zarr (SWT)...", "open=/data/image.ome.zarr level=1 virtu
 Requires Java 21 and Maven. Copy `org.eclipse.swt.imagej_*.jar` from your SWTImageJ
 installation (folder `plugins`) to `lib/org.eclipse.swt.imagej.jar`, or pass its location
 with `-Dswtimagej.jar=...`. The jar must contain the pyramid API (`ij.gui.ViewportProvider`
-and `ij.gui.VolumeProvider`): until it is released, build it from the SWTImageJ branch `pyramid-view`. The build only reads
+and `ij.gui.VolumeProvider`): until it is released, build it from the SWTImageJ branch `develop`. The build only reads
 this jar; it does not change SWTImageJ. Then:
 
 ```
@@ -434,7 +434,7 @@ The AWS S3 SDK and the zarr-java command line tool are left out.
 
 From a release: unzip `swtimagej-zarr-<version>.zip` into the SWTImageJ folder (it contains
 `plugins/Zarr_Reader_SWT.jar` and the libraries in `plugins/jars`) and restart SWTImageJ. The
-plugin needs an SWTImageJ with the pyramid API (branch `pyramid-view`, until it is released).
+plugin needs an SWTImageJ with the pyramid API (branch `develop`, until it is released).
 
 From a build:
 
@@ -467,5 +467,5 @@ contains the Public Suffix List data, MPL-2.0).
 ## Release
 
 A tag `v<version>` (the version of pom.xml) builds the plugin against SWTImageJ (branch
-`pyramid-view`) with GitHub Actions and publishes a GitHub Release with the zip:
+`develop`) with GitHub Actions and publishes a GitHub Release with the zip:
 `git tag v0.1.0 && git push origin v0.1.0`

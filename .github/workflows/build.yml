@@ -1,4 +1,4 @@
-# Builds Zarr_Reader_SWT.jar against SWTImageJ (from source, branch pyramid-view: the pyramid API
+# Builds Zarr_Reader_SWT.jar against SWTImageJ (from source, branch develop: the pyramid API
 # ij.gui.ViewportProvider) and packages it with zarr-java and its libraries. A tag v<version> (the
 # version of pom.xml) publishes a GitHub Release (marked as the latest release) with the zip:
 # git tag v0.1.0 && git push origin v0.1.0
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  SWTIMAGEJ_REF: pyramid-view
+  SWTIMAGEJ_REF: develop
 
 jobs:
   build:
@@ -56,8 +56,8 @@ jobs:
           JAR=$(ls ../SWTImageJ/org.eclipse.swt.imagej/target/org.eclipse.swt.imagej-*.jar | grep -v sources | head -1)
           echo "SWTImageJ: $JAR"
           cp "$JAR" lib/org.eclipse.swt.imagej.jar
-          unzip -Z1 lib/org.eclipse.swt.imagej.jar | grep -q "ij/gui/ViewportProvider.class" \
-            || { echo "::error::SWTImageJ ($SWTIMAGEJ_REF) has no pyramid API (ij.gui.ViewportProvider)"; exit 1; }
+          unzip -Z1 lib/org.eclipse.swt.imagej.jar | grep -q "ij/gui/VolumeProvider.class" \
+            || { echo "::error::SWTImageJ ($SWTIMAGEJ_REF) has no pyramid API (ij.gui.ViewportProvider, VolumeProvider)"; exit 1; }
 
       - name: Build the plugin
         working-directory: swtimagej-zarr
