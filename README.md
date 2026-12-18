@@ -355,6 +355,14 @@ the whole image at a finer level, block by block.
   composite selections; all 30 columns were tested with `PyramidOpsCheck`.
 - Mode and median are exact for 8-bit, 16-bit and RGB; for 32-bit they are exact to 1/65536 of
   the range.
+- Line selections (straight, segmented, freehand) give the length, the angle and the statistics of
+  the pixels of the level along the line, or under a line wider than 1. Only the tiles under the
+  line are read. The values equal ImageJ's Measure on the whole level for lines of width 1; a wide
+  line covers exactly its length x width, which differs slightly from ImageJ's area at the ends and
+  edges (tested with `LineMeasureCheck`). Point and angle selections are not measured.
+- The blocks are measured in parallel on all cores: 32768 x 32768 pixels (8-bit, zstd) in 0.6 s
+  (4.5 s before, 10 cores), a slide of 46000 x 32914 pixels (RGB, JPEG) in 5.5 s (17 s before).
+  Esc cancels.
 
 **Process > Process Pyramid with Macro...** runs a macro on a level, block by block, and
 writes the result as a new OME-Zarr pyramid (Zarr v3, zstd), which is opened with the pyramid
