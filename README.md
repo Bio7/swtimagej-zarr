@@ -150,7 +150,7 @@ channel).
   per band).
 - Every pixel of every level was checked against the means of level 0.
 
-**From a URL:** File > Import > Large TIFF from URL... reads a TIFF, BigTIFF, OME-TIFF or slide
+**From a URL:** File > Import > Slide or Large TIFF (local or URL)... also reads a TIFF, BigTIFF, OME-TIFF or slide
 from an http(s) server with range requests, reading only the tiles or strips that are needed. A
 TIFF without levels is read once as a whole for its computed levels; the dialog shows the size.
 
@@ -396,8 +396,7 @@ interface (the class `PyramidVolumeView` is only loaded if the interface exists)
 - File > Import > Zarr Zip (SWT)... – a zipped Zarr store.
 - File > Import > Zarr URL (SWT)... – an http(s) address.
 - File > Import > Large FITS (local or URL)... – FITS images of any size (astronomy), also over HTTP.
-- File > Import > Slide or Tiled TIFF (SVS, NDPI, OME-TIFF)... – whole-slide images (Aperio SVS, Hamamatsu NDPI) and tiled or pyramidal TIFF (OME-TIFF, BigTIFF), also large TIFFs without levels (computed levels).
-- File > Import > Large TIFF from URL... – the same from an http(s) URL (range requests).
+- File > Import > Slide or Large TIFF (local or URL)... – whole-slide images (Aperio SVS, Hamamatsu NDPI), tiled or pyramidal TIFF (OME-TIFF, BigTIFF) and large TIFFs without levels (computed levels), from a file or an http(s) URL (range requests).
 - File > Import > Large JPEG (local or URL)... – JPEGs of any size, decoded in strips, with computed levels.
 - Image > Extract Region from Pyramid... – a region of a finer level as an image.
 - Analyze > Analyze Particles (Pyramid)... – the particle analysis of a finer level, block by block.

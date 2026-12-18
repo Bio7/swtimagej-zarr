@@ -55,6 +55,8 @@ public final class ComputedLevels {
 	private static final long CACHE_BYTES = 256L << 20;
 	private final TiledPyramid base;
 	private final Source source;
+	/* The tiles (or strips) of level 0 that the source reads */
+	private final int srcTileW, srcTileH;
 	private final int w0, h0, levels;
 	private final Object memoryLock = new Object();
 	private volatile int memoryLevel = -1;
@@ -75,13 +77,17 @@ public final class ComputedLevels {
 	}, null, false);
 
 	/**
-	 * @param base   the image (its level 0: size, bit depth, tile size)
-	 * @param source reads the tiles of level 0 (uncached)
+	 * @param base     the image (its level 0: size, bit depth)
+	 * @param srcTileW the width of the tiles of level 0 that the source reads (the image width for strips)
+	 * @param srcTileH their height
+	 * @param source   reads the tiles of level 0 (uncached)
 	 */
-	public ComputedLevels(TiledPyramid base, Source source) {
+	public ComputedLevels(TiledPyramid base, int srcTileW, int srcTileH, Source source) {
 
 		this.base = base;
 		this.source = source;
+		this.srcTileW = srcTileW;
+		this.srcTileH = srcTileH;
 		this.w0 = base.getWidth(0);
 		this.h0 = base.getHeight(0);
 		int l = 1;
@@ -172,7 +178,7 @@ public final class ComputedLevels {
 		if(level >= getMemoryLevel())
 			return cut(computeMemoryLevels(), level, tileX, tileY);
 		/* A band of the finer levels: all tiles of the row for images in strips, else the tile */
-		boolean strips = base.getTileWidth(0) >= w0;
+		boolean strips = srcTileW >= w0;
 		long bandKey = key(level, strips ? -1 : tileX, tileY);
 		FutureTask<Void> task = new FutureTask<>(() -> {
 			computeBand(level, strips ? -1 : tileX, tileY);
@@ -315,7 +321,7 @@ public final class ComputedLevels {
 	private void reduce(int f, int ox0, int ox1, int oy0, int oy1, Object dst, String status, Chain chain) throws Exception {
 
 		int bits = base.getBitDepth(), ch = bits == 24 ? 3 : 1;
-		int tw0 = base.getTileWidth(0), th0 = base.getTileHeight(0);
+		int tw0 = srcTileW, th0 = srcTileH;
 		int c0 = ox0 * f, c1 = (int)Math.min(w0, (long)ox1 * f), r0 = oy0 * f, r1 = (int)Math.min(h0, (long)oy1 * f);
 		int ow = ox1 - ox0;
 		int tx0 = c0 / tw0, tx1 = (c1 - 1) / tw0, ty0 = r0 / th0, ty1 = (r1 - 1) / th0;

@@ -19,6 +19,7 @@ import java.util.Map;
 
 import fitsswt.FitsSource;
 import zarrswt.ComputedLevels;
+import zarrswt.StripTiles;
 import zarrswt.Tile;
 import zarrswt.TiledPyramid;
 
@@ -29,13 +30,12 @@ import zarrswt.TiledPyramid;
  */
 public final class JpegPyramid implements TiledPyramid {
 
-	private static final long CACHE_BYTES = 256L << 20;
 	private final FitsSource src;
 	private final JpegDecoder jpeg;
 	private final int width, height, rowsPerStrip, mcuRowsPerStrip;
 	private final ComputedLevels computed;
-	private final LinkedHashMap<Integer, Tile> cache = new LinkedHashMap<>(64, 0.75f, true);
-	private long cachedBytes;
+	/* Level 0: the strips cut into tiles (see StripTiles) */
+	private final StripTiles tiles;
 
 	private JpegPyramid(FitsSource src, JpegDecoder jpeg) {
 
@@ -48,7 +48,8 @@ public final class JpegPyramid implements TiledPyramid {
 		int rows = (int)Math.max(mcuH, Math.min(256, (8L << 20) / Math.max(1, width)));
 		this.mcuRowsPerStrip = Math.max(1, rows / mcuH);
 		this.rowsPerStrip = mcuRowsPerStrip * mcuH;
-		this.computed = new ComputedLevels(this, (tx, ty) -> decodeStrip(ty));
+		this.computed = new ComputedLevels(this, width, rowsPerStrip, (tx, ty) -> decodeStrip(ty));
+		this.tiles = new StripTiles(width, height, rowsPerStrip, jpeg.getComponents() == 1 ? 1 : 4, 256L << 20, s -> decodeStrip(s).pixels);
 	}
 
 	/**
@@ -133,7 +134,7 @@ public final class JpegPyramid implements TiledPyramid {
 	@Override
 	public int getTileWidth(int level) {
 
-		return level == 0 ? width : ComputedLevels.TILE;
+		return level == 0 ? tiles.getTileWidth() : ComputedLevels.TILE;
 	}
 
 	@Override
@@ -159,9 +160,7 @@ public final class JpegPyramid implements TiledPyramid {
 
 		if(level > 0)
 			return computed.getCachedTile(level, tileX, tileY);
-		synchronized(cache) {
-			return cache.get(tileY);
-		}
+		return tiles.getCached(tileX, tileY);
 	}
 
 	@Override
@@ -169,24 +168,7 @@ public final class JpegPyramid implements TiledPyramid {
 
 		if(level > 0)
 			return computed.readTile(level, tileX, tileY);
-		Tile tile = getCachedTile(0, t, c, z, tileX, tileY);
-		if(tile != null)
-			return tile;
-		tile = decodeStrip(tileY);
-		long size = (long)tile.width * tile.height * (jpeg.getComponents() == 1 ? 1 : 4);
-		synchronized(cache) {
-			if(cache.put(tileY, tile) == null)
-				cachedBytes += size;
-			var it = cache.entrySet().iterator();
-			while(cachedBytes > CACHE_BYTES && it.hasNext()) {
-				Tile old = it.next().getValue();
-				if(old == tile)
-					break;
-				cachedBytes -= (long)old.width * old.height * (jpeg.getComponents() == 1 ? 1 : 4);
-				it.remove();
-			}
-		}
-		return tile;
+		return tiles.read(tileX, tileY);
 	}
 
 	/* Strip s of level 0 (not cached) */
@@ -203,10 +185,7 @@ public final class JpegPyramid implements TiledPyramid {
 	@Override
 	public void clearCache() {
 
-		synchronized(cache) {
-			cache.clear();
-			cachedBytes = 0;
-		}
+		tiles.clear();
 		computed.clearCache();
 	}
 

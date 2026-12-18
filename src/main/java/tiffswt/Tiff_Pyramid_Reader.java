@@ -20,7 +20,6 @@ import ij.ImageListener;
 import ij.ImagePlus;
 import ij.Prefs;
 import ij.gui.GenericDialog;
-import ij.io.OpenDialog;
 import ij.measure.Calibration;
 import ij.plugin.PlugIn;
 import ij.process.ImageProcessor;
@@ -41,24 +40,22 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 	@Override
 	public void run(String arg) {
 
-		String path = arg != null && !arg.isEmpty() ? arg : null;
+		/* The argument: a path or URL, or "" (and "url", the former URL command): the dialog */
+		String path = arg != null && !arg.isEmpty() && !"url".equals(arg) ? arg : null;
 		String macro = ij.Macro.getOptions();
 		if(path == null && macro != null)
 			path = ij.Macro.getValue(macro, "open", null);
-		if(path == null && "url".equals(arg)) {
-			GenericDialog gd = new GenericDialog("TIFF from URL");
-			gd.addStringField("URL:", Prefs.get(PREF + "url", "https://"), 50);
-			gd.addMessage("A TIFF, BigTIFF, OME-TIFF or slide on an http(s) server with range requests:\nonly the tiles (or strips) needed are read.");
+		if(path == null) {
+			GenericDialog gd = new GenericDialog("Slide or Large TIFF");
+			gd.addFileField("File or URL:", Prefs.get(PREF + "last", ""), 50);
+			gd.addMessage("A slide (SVS, NDPI), a tiled, pyramidal or large TIFF (OME-TIFF, BigTIFF), local or an\nhttp(s) URL (read with range requests: only the tiles or strips needed).");
 			gd.showDialog();
 			if(gd.wasCanceled())
 				return;
 			path = gd.getNextString().trim();
-			if(path.isEmpty() || path.equals("https://"))
+			if(path.isEmpty())
 				return;
-			Prefs.set(PREF + "url", path);
-		} else if(path == null || "url".equals(path)) {
-			OpenDialog od = new OpenDialog("Open Slide or Tiled TIFF");
-			path = od.getPath();
+			Prefs.set(PREF + "last", path);
 		}
 		if(path == null)
 			return;
@@ -66,7 +63,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 		try {
 			tiff = TiffPyramid.open(path);
 		} catch(Throwable e) {
-			IJ.error("Slide or Tiled TIFF", "Can't open\n" + path + "\n \n" + e.getMessage());
+			IJ.error("Slide or Large TIFF", "Can't open\n" + path + "\n \n" + e.getMessage());
 			return;
 		}
 		int level;
@@ -80,7 +77,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 			List<String> labels = new ArrayList<>(tiff.describeLevels().values());
 			boolean pyramidPref = Prefs.get(PREF + "pyramid", true) && labels.size() > 1;
 			int suggested = pyramidPref ? PyramidView.suggestOverview(tiff, 16) : 0;
-			GenericDialog gd = new GenericDialog("Slide or Tiled TIFF");
+			GenericDialog gd = new GenericDialog("Slide or Large TIFF");
 			TiffPyramid.Ifd f = tiff.getIfd(0);
 			gd.addMessage(tiff.getName() + "\n" + (tiff.isBigTiff() ? "BigTIFF" : "TIFF") + ", " + f + "\n" + labels.size()
 					+ (labels.size() == 1 ? " resolution level" : " resolution levels")
@@ -120,7 +117,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 				imp.show();
 		} catch(Throwable e) {
 			tiff.close();
-			IJ.error("Slide or Tiled TIFF", "Can't read\n" + path + "\n \n" + e);
+			IJ.error("Slide or Large TIFF", "Can't read\n" + path + "\n \n" + e);
 		}
 	}
 
@@ -138,7 +135,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 				tiff.close();
 			return imp;
 		} catch(Throwable e) {
-			IJ.log("Slide or Tiled TIFF: " + path + ": " + e);
+			IJ.log("Slide or Large TIFF: " + path + ": " + e);
 			return null;
 		}
 	}
@@ -168,7 +165,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 			imp.show();
 			return imp.getTitle();
 		} catch(Throwable e) {
-			IJ.log("Slide or Tiled TIFF: " + path + ": " + e);
+			IJ.log("Slide or Large TIFF: " + path + ": " + e);
 			return "Error: " + e;
 		}
 	}
@@ -179,7 +176,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 		int w = tiff.getWidth(level), h = tiff.getHeight(level);
 		long bytes = (long)w * h * (tiff.getBitDepth() == 24 ? 4 : tiff.getBitDepth() / 8);
 		if(bytes > IJ.maxMemory() - IJ.currentMemory() || (long)w * h > Integer.MAX_VALUE - 64) {
-			IJ.error("Slide or Tiled TIFF", "Level " + level + " (" + w + " x " + h + ") is too large for the memory:\nchoose a lower level (with the pyramid view).");
+			IJ.error("Slide or Large TIFF", "Level " + level + " (" + w + " x " + h + ") is too large for the memory:\nchoose a lower level (with the pyramid view).");
 			return null;
 		}
 		IJ.showStatus("Reading level " + level + " (" + w + " x " + h + ")");

@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 
 import fitsswt.FitsSource;
 import zarrswt.ComputedLevels;
+import zarrswt.StripTiles;
 import zarrswt.Tile;
 import zarrswt.TiledPyramid;
 
@@ -106,8 +107,40 @@ public final class TiffPyramid implements TiledPyramid {
 		this.base = levels.get(0);
 		this.bitDepth = bitDepth(base);
 		this.computed = levels.size() == 1 && base.ndpi == null && (long)base.width * base.height > computedLevelsPixels
-				? new ComputedLevels(this, this::readLevel0Uncached)
+				? new ComputedLevels(this, base.tileWidth, base.tileHeight, this::readLevel0Uncached)
 				: null;
+	}
+
+	/* Wide levels in strips: virtual tiles (see StripTiles), per level */
+	private final Map<Integer, StripTiles> stripTiles = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/* The virtual tiles of a stored level in strips that is wide, else null */
+	private StripTiles stripTiles(int level) {
+
+		if(isComputed(level))
+			return null;
+		Ifd f = levels.get(level);
+		if(f.tiled || f.ndpi != null || f.width <= 2 * StripTiles.TILE)
+			return null;
+		return stripTiles.computeIfAbsent(level, l -> {
+			int k = Math.max(1, 256 / Math.max(1, f.tileHeight)); // strips per band
+			return new StripTiles(f.width, f.height, k * f.tileHeight, bitDepth == 24 ? 4 : Math.max(1, bitDepth / 8), 256L << 20, band -> {
+				int s0 = band * k, s1 = Math.min(f.offsets.length, s0 + k);
+				if(s1 - s0 == 1)
+					return readUncached(f, l, 0, s0).pixels;
+				Object px = null;
+				int at = 0;
+				for(int s = s0; s < s1; s++) {
+					Tile t = readUncached(f, l, 0, s);
+					int n = t.width * t.height;
+					if(px == null)
+						px = java.lang.reflect.Array.newInstance(t.pixels.getClass().getComponentType(), f.width * Math.min(k * f.tileHeight, f.height - s0 * f.tileHeight));
+					System.arraycopy(t.pixels, 0, px, at, n);
+					at += n;
+				}
+				return px;
+			});
+		});
 	}
 
 	/** True if the level is computed from level 0 (the image has no stored levels, see ComputedLevels). */
@@ -596,13 +629,15 @@ public final class TiffPyramid implements TiledPyramid {
 	@Override
 	public int getTileWidth(int level) {
 
-		return isComputed(level) ? ComputedLevels.TILE : levels.get(level).tileWidth;
+		StripTiles st = stripTiles(level);
+		return isComputed(level) ? ComputedLevels.TILE : st != null ? st.getTileWidth() : levels.get(level).tileWidth;
 	}
 
 	@Override
 	public int getTileHeight(int level) {
 
-		return isComputed(level) ? ComputedLevels.TILE : levels.get(level).tileHeight;
+		StripTiles st = stripTiles(level);
+		return isComputed(level) ? ComputedLevels.TILE : st != null ? st.getTileHeight() : levels.get(level).tileHeight;
 	}
 
 	/* Computed levels: exactly 2^k level-0 pixels per pixel */
@@ -637,6 +672,7 @@ public final class TiffPyramid implements TiledPyramid {
 		if(bits != bitDepth) {
 			bitDepth = bits;
 			cache.clear();
+			stripTiles.clear();
 			if(computed != null)
 				computed.reset();
 		}
@@ -653,6 +689,9 @@ public final class TiffPyramid implements TiledPyramid {
 
 		if(isComputed(level))
 			return computed.getCachedTile(level, tileX, tileY);
+		StripTiles st = stripTiles(level);
+		if(st != null)
+			return st.getCached(tileX, tileY);
 		return cache.get(level, tileX, tileY);
 	}
 
@@ -662,6 +701,16 @@ public final class TiffPyramid implements TiledPyramid {
 		if(isComputed(level)) {
 			try {
 				return computed.readTile(level, tileX, tileY);
+			} catch(IOException | RuntimeException e) {
+				throw e;
+			} catch(Exception e) {
+				throw new IOException(e);
+			}
+		}
+		StripTiles st = stripTiles(level);
+		if(st != null) {
+			try {
+				return st.read(tileX, tileY);
 			} catch(IOException | RuntimeException e) {
 				throw e;
 			} catch(Exception e) {
@@ -961,6 +1010,7 @@ public final class TiffPyramid implements TiledPyramid {
 	public void clearCache() {
 
 		cache.clear();
+		stripTiles.values().forEach(StripTiles::clear);
 		if(computed != null)
 			computed.clearCache();
 	}
@@ -969,6 +1019,7 @@ public final class TiffPyramid implements TiledPyramid {
 	public void close() {
 
 		cache.clear();
+		stripTiles.clear();
 		if(computed != null)
 			computed.reset();
 		channel.close();
