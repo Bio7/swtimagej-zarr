@@ -109,7 +109,7 @@ public class Pyramid_Process implements PlugIn {
 		Path dir = null;
 		if(p instanceof ZarrImage z && !z.getLocation().startsWith("http"))
 			dir = Paths.get(z.getLocation()).toAbsolutePath().getParent();
-		else if(p instanceof TiffPyramid t)
+		else if(p instanceof TiffPyramid t && t.getPath() != null)
 			dir = t.getPath().toAbsolutePath().getParent();
 		if(dir == null)
 			dir = Paths.get(IJ.getDirectory("home"));

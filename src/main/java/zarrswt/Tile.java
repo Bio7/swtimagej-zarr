@@ -16,7 +16,7 @@ package zarrswt;
 public final class Tile {
 
 	public final int x, y, width, height;
-	/** byte[], short[], float[] or int[] (RGB) */
+	/** byte[], short[], float[], double[] (64-bit) or int[] (RGB) */
 	public final Object pixels;
 
 	public Tile(int x, int y, int width, int height, Object pixels) {

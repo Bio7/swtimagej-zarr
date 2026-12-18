@@ -22,7 +22,7 @@ import zarrswt.Tile;
 import zarrswt.TiledPyramid;
 
 /**
- * A FITS image (uncompressed, BITPIX 8, 16, 32, -32, -64) as a pyramid without stored levels:
+ * A FITS image (uncompressed, BITPIX 8, 16, 32, 64, -32, -64) as a pyramid without stored levels:
  * level k takes every 2^k-th row and column of the image (nearest neighbour), read directly from
  * the file or URL. A region of the full resolution reads only its rows; an overview reads every
  * n-th row. The first image HDU with data is used (the primary HDU or an IMAGE extension); of a
@@ -55,8 +55,8 @@ public final class FitsPyramid implements TiledPyramid {
 		this.keys = keys;
 		this.dataStart = dataStart;
 		this.bitpix = intKey("BITPIX", 0);
-		if(bitpix != 8 && bitpix != 16 && bitpix != 32 && bitpix != -32 && bitpix != -64)
-			throw new IOException("BITPIX " + bitpix + " is not supported (8, 16, 32, -32, -64)");
+		if(bitpix != 8 && bitpix != 16 && bitpix != 32 && bitpix != 64 && bitpix != -32 && bitpix != -64)
+			throw new IOException("BITPIX " + bitpix + " is not supported (8, 16, 32, 64, -32, -64)");
 		this.bytesPerPixel = Math.abs(bitpix) / 8;
 		this.width = intKey("NAXIS1", 0);
 		this.height = intKey("NAXIS2", 1);
@@ -275,8 +275,28 @@ public final class FitsPyramid implements TiledPyramid {
 	@Override
 	public int getBitDepth() {
 
-		return bitpix == 8 ? 8 : bitpix == 16 ? 16 : 32;
+		return bitpix == 8 ? 8 : bitpix == 16 ? 16 : use64 && has64BitData() ? 64 : 32;
 	}
+
+	/** True if the data has values that 32-bit float can't hold exactly: BITPIX 32, 64 and -64. */
+	public boolean has64BitData() {
+
+		return bitpix == 32 || bitpix == 64 || bitpix == -64;
+	}
+
+	/**
+	 * Reads the pixels as 64-bit (double) instead of 32-bit float, for the data of
+	 * has64BitData(); the default is 32-bit. Frees the cached tiles: set it before reading.
+	 */
+	public void set64Bit(boolean use64) {
+
+		if(this.use64 != use64) {
+			this.use64 = use64;
+			clearCache();
+		}
+	}
+
+	private volatile boolean use64;
 
 	private static long key(int level, int tx, int ty) {
 
@@ -352,11 +372,21 @@ public final class FitsPyramid implements TiledPyramid {
 						px[j * tw + i] = (short)(b.getShort(j * segLen + i * step) ^ 0x8000);
 				return px;
 			}
-			case 32: {
-				float[] px = new float[n];
+			case 32:
+			case 64:
+			case -64: {
+				/* With BSCALE and BZERO for the integers (as ImageJ); as double or float */
+				double[] d = new double[n];
 				for(int j = 0; j < th; j++)
-					for(int i = 0; i < tw; i++)
-						px[j * tw + i] = (float)(b.getInt(j * segLen + i * step) * bscale + bzero);
+					for(int i = 0; i < tw; i++) {
+						int k = j * segLen + i * step;
+						d[j * tw + i] = bitpix == 32 ? b.getInt(k) * bscale + bzero : bitpix == 64 ? b.getLong(k) * bscale + bzero : b.getDouble(k);
+					}
+				if(getBitDepth() == 64)
+					return d;
+				float[] px = new float[n];
+				for(int i = 0; i < n; i++)
+					px[i] = (float)d[i];
 				return px;
 			}
 			case -32: {
@@ -366,13 +396,8 @@ public final class FitsPyramid implements TiledPyramid {
 						px[j * tw + i] = b.getFloat(j * segLen + i * step);
 				return px;
 			}
-			default: {
-				float[] px = new float[n];
-				for(int j = 0; j < th; j++)
-					for(int i = 0; i < tw; i++)
-						px[j * tw + i] = (float)b.getDouble(j * segLen + i * step);
-				return px;
-			}
+			default:
+				throw new IllegalStateException("BITPIX " + bitpix);
 		}
 	}
 

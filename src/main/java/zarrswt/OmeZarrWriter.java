@@ -36,7 +36,7 @@ import ucar.ma2.DataType;
  * Writes an OME-Zarr 0.5 pyramid (Zarr v3, zstd): level 0 block by block (writeBlock()), the
  * coarser levels as 2 x 2 means (buildLevels()) and the channel metadata (writeChannels()).
  * Axes t, c, z, y, x (t, c and z only if there is more than one). Pixel types: 8-bit (uint8),
- * 16-bit (uint16, or int16 for signed 16-bit images), 32-bit (float32) and RGB (three uint8
+ * 16-bit (uint16, or int16 for signed 16-bit images), 32-bit (float32), 64-bit (float64) and RGB (three uint8
  * channels per channel of the image). Blocks written in parallel must not share chunks (e.g.
  * blocks aligned to the chunk size).
  */
@@ -81,7 +81,8 @@ public final class OmeZarrWriter {
 		axes.add(new Axis("x", "space", unit));
 		image = MultiscaleImage.create(new FilesystemStore(out).resolve(), new MultiscalesEntry(axes, new ArrayList<>()));
 		dev.zarr.zarrjava.v3.DataType type = bits == 8 || bits == 24 ? dev.zarr.zarrjava.v3.DataType.UINT8
-				: bits == 16 ? (this.signed16 ? dev.zarr.zarrjava.v3.DataType.INT16 : dev.zarr.zarrjava.v3.DataType.UINT16) : dev.zarr.zarrjava.v3.DataType.FLOAT32;
+				: bits == 16 ? (this.signed16 ? dev.zarr.zarrjava.v3.DataType.INT16 : dev.zarr.zarrjava.v3.DataType.UINT16)
+						: bits == 64 ? dev.zarr.zarrjava.v3.DataType.FLOAT64 : dev.zarr.zarrjava.v3.DataType.FLOAT32;
 		double pw = scaled ? cal.pixelWidth : 1, ph = scaled ? cal.pixelHeight : 1, pd = scaled ? cal.pixelDepth : 1;
 		double ft = cal != null && cal.frameInterval > 0 ? cal.frameInterval : 1;
 		List<String> names = new ArrayList<>();
@@ -188,7 +189,7 @@ public final class OmeZarrWriter {
 			return;
 		}
 		Object pixels = ip.getPixels();
-		DataType type = bits == 8 ? DataType.UBYTE : bits == 16 ? (signed16 ? DataType.SHORT : DataType.USHORT) : DataType.FLOAT;
+		DataType type = bits == 8 ? DataType.UBYTE : bits == 16 ? (signed16 ? DataType.SHORT : DataType.USHORT) : bits == 64 ? DataType.DOUBLE : DataType.FLOAT;
 		if(signed16) { // ImageJ stores signed 16-bit as unsigned + 32768
 			short[] s = (short[])pixels, d = new short[s.length];
 			for(int i = 0; i < s.length; i++)
@@ -197,6 +198,12 @@ public final class OmeZarrWriter {
 		}
 		if(bits == 32 && !(pixels instanceof float[]))
 			pixels = ip.convertToFloatProcessor().getPixels();
+		if(bits == 64 && !(pixels instanceof double[])) {
+			double[] d = new double[w * h];
+			for(int i = 0; i < d.length; i++)
+				d[i] = ip.getf(i);
+			pixels = d;
+		}
 		arrays[0].write(offset(t, c, z, y, x), ucar.ma2.Array.factory(type, shape(h, w), pixels), false);
 	}
 
@@ -234,13 +241,13 @@ public final class OmeZarrWriter {
 		for(int i = 0; i < shp.length; i++)
 			lshp[i] = shp[i];
 		double[] in = (double[])src.read(off, lshp).get1DJavaArray(DataType.DOUBLE);
-		boolean unsigned = bits != 32 && !signed16;
+		boolean unsigned = bits != 32 && bits != 64 && !signed16;
 		if(unsigned)
 			for(int i = 0; i < in.length; i++)
 				if(in[i] < 0)
 					in[i] += bits == 16 ? 65536 : 256;
 		int n = w * bh;
-		Object o = bits == 8 || bits == 24 ? new byte[n] : bits == 16 ? new short[n] : new float[n];
+		Object o = bits == 8 || bits == 24 ? new byte[n] : bits == 16 ? new short[n] : bits == 64 ? new double[n] : new float[n];
 		for(int y = 0; y < bh; y++) {
 			int r0 = Math.min(2 * y, rows - 1) * sw, r1 = Math.min(2 * y + 1, rows - 1) * sw;
 			for(int x = 0; x < w; x++) {
@@ -251,11 +258,13 @@ public final class OmeZarrWriter {
 					b[k] = (byte)Math.round(v);
 				else if(o instanceof short[] s)
 					s[k] = (short)Math.round(v);
+				else if(o instanceof double[] d)
+					d[k] = v;
 				else
 					((float[])o)[k] = (float)v;
 			}
 		}
-		DataType type = bits == 8 || bits == 24 ? DataType.UBYTE : bits == 16 ? (signed16 ? DataType.SHORT : DataType.USHORT) : DataType.FLOAT;
+		DataType type = bits == 8 || bits == 24 ? DataType.UBYTE : bits == 16 ? (signed16 ? DataType.SHORT : DataType.USHORT) : bits == 64 ? DataType.DOUBLE : DataType.FLOAT;
 		dst.write(offset(t, c, z, yy, 0), ucar.ma2.Array.factory(type, shape(bh, w), o), false);
 	}
 
@@ -273,7 +282,7 @@ public final class OmeZarrWriter {
 					lshp[i] = shp[i];
 				double[] v = (double[])a.read(offset(t, oc, z, 0, 0), lshp).get1DJavaArray(DataType.DOUBLE);
 				for(double d : v) {
-					if(bits != 32 && !signed16 && d < 0)
+					if(bits != 32 && bits != 64 && !signed16 && d < 0)
 						d += bits == 16 ? 65536 : 256;
 					min = Math.min(min, d);
 					max = Math.max(max, d);

@@ -12,6 +12,7 @@
  *******************************************************************************/
 package zarrswt;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -25,9 +26,11 @@ import java.util.stream.IntStream;
 import ij.IJ;
 import ij.ImagePlus;
 import ij.gui.ImageCanvas;
+import ij.ImageStack;
 import ij.gui.ViewportProvider;
 import ij.process.ByteProcessor;
 import ij.process.ColorProcessor;
+import ij.process.DoubleProcessor;
 import ij.process.FloatProcessor;
 import ij.process.ImageProcessor;
 import ij.process.ShortProcessor;
@@ -51,6 +54,27 @@ public class PyramidView implements ViewportProvider {
 	private volatile boolean closed;
 	/* For tests and the info: the level of the last view */
 	private volatile int lastLevel = -1;
+
+	/**
+	 * Creates the view of the pyramid for the image (its overview level): a PyramidVolumeView (also an
+	 * ij.gui.VolumeProvider, e.g. for measurements at the full resolution in 3D) if the SWTImageJ has
+	 * this interface, else a PyramidView. The subclass is loaded by its name: a SWTImageJ without the
+	 * interface never loads it.
+	 */
+	public static PyramidView create(TiledPyramid pyramid, int overview, ImagePlus imp) {
+
+		try {
+			Class.forName("ij.gui.VolumeProvider");
+		} catch(ClassNotFoundException | LinkageError e) {
+			return new PyramidView(pyramid, overview, imp);
+		}
+		try {
+			return (PyramidView)Class.forName("zarrswt.PyramidVolumeView").getConstructor(TiledPyramid.class, int.class, ImagePlus.class)
+					.newInstance(pyramid, overview, imp);
+		} catch(ReflectiveOperationException | LinkageError e) {
+			return new PyramidView(pyramid, overview, imp);
+		}
+	}
 
 	public PyramidView(TiledPyramid pyramid, int overview, ImagePlus imp) {
 
@@ -144,6 +168,8 @@ public class PyramidView implements ViewportProvider {
 				return new ShortProcessor(w, h);
 			case 24:
 				return new ColorProcessor(w, h);
+			case 64:
+				return new DoubleProcessor(w, h);
 			default:
 				return new FloatProcessor(w, h);
 		}
@@ -200,6 +226,8 @@ public class PyramidView implements ViewportProvider {
 				v = s[k] & 65535;
 			else if(tile.pixels instanceof int[] rgb)
 				v = rgb[k];
+			else if(tile.pixels instanceof double[] d)
+				v = d[k];
 			else
 				v = ((float[])tile.pixels)[k];
 			return new double[]{v, Math.floor(fx), Math.floor(fy), PyramidTools.ratio(pyramid, l, overview, true)};
@@ -207,7 +235,7 @@ public class PyramidView implements ViewportProvider {
 		/* The image (the overview level) */
 		ImageProcessor ip = imp.getProcessor();
 		int ox = (int)Math.min(ip.getWidth() - 1, Math.max(0, Math.floor(x))), oy = (int)Math.min(ip.getHeight() - 1, Math.max(0, Math.floor(y)));
-		double v = ip.getBitDepth() == 32 ? ip.getPixelValue(ox, oy) : ip.getPixel(ox, oy);
+		double v = ip instanceof DoubleProcessor dp ? dp.getPixelValueDouble(ox, oy) : ip.getBitDepth() == 32 ? ip.getPixelValue(ox, oy) : ip.getPixel(ox, oy);
 		return new double[]{v, Math.floor(fx), Math.floor(fy), 1};
 	}
 
@@ -316,6 +344,8 @@ public class PyramidView implements ViewportProvider {
 					d[row + i] = ((short[])tile.pixels)[k];
 				else if(dst instanceof int[] d)
 					d[row + i] = ((int[])tile.pixels)[k];
+				else if(dst instanceof double[] d)
+					d[row + i] = ((double[])tile.pixels)[k];
 				else
 					((float[])dst)[row + i] = ((float[])tile.pixels)[k];
 				missing[row + i] = false;
@@ -371,5 +401,93 @@ public class PyramidView implements ViewportProvider {
 
 		closed = true;
 		loader.shutdownNow();
+	}
+
+	/*
+	 * ---------- The full resolution for analyses of the volume (e.g. 3D measurements): the methods of
+	 * ij.gui.VolumeProvider, implemented by PyramidVolumeView (SWTImageJ with this interface, see create).
+	 * Without @Override: the plugin also runs in a SWTImageJ without the interface. ----------
+	 */
+
+	public int getLevelCount() {
+
+		return pyramid.getLevelCount();
+	}
+
+	public int getWidth(int level) {
+
+		return pyramid.getWidth(level);
+	}
+
+	public int getHeight(int level) {
+
+		return pyramid.getHeight(level);
+	}
+
+	public int getDepth(int level) {
+
+		return pyramid.getDepth(level);
+	}
+
+	/*
+	 * Exact factors: those of the pyramid (e.g. FITS 2^k), the ratio of the OME scales (levels with
+	 * odd sizes, e.g. 1001 and 501 pixels, are reduced by 2), else the ratio of the sizes
+	 */
+	public double[] getDownsample(int level) {
+
+		double[] f = new double[3];
+		double[] exact = pyramid.getDownsample(level);
+		ZarrImage.Level l0 = null, l = null;
+		if(pyramid instanceof ZarrImage z && z.isOme()) {
+			l0 = z.getLevel(0);
+			l = z.getLevel(level);
+		}
+		for(int k = 0; k < 3; k++) {
+			double sizes = k == 0 ? (double)pyramid.getWidth(0) / pyramid.getWidth(level)
+					: k == 1 ? (double)pyramid.getHeight(0) / pyramid.getHeight(level) : (double)pyramid.getDepth(0) / pyramid.getDepth(level);
+			if(exact != null && k < 2)
+				f[k] = exact[k];
+			else if(l0 != null && l0.scale[k] > 0 && l.scale[k] > 0 && Math.abs(l.scale[k] / l0.scale[k] - sizes) < 0.5 * sizes)
+				f[k] = l.scale[k] / l0.scale[k];
+			else
+				f[k] = sizes;
+		}
+		return f;
+	}
+
+	public double[] getImageDownsample() {
+
+		double[] f = getDownsample(overview);
+		/* A pyramid reduced in z opened with all planes of level 0 (see Zarr_Reader) */
+		if(imp.getNSlices() == pyramid.getDepth(0))
+			f[2] = 1;
+		return f;
+	}
+
+	public int getBitDepth() {
+
+		return pyramid.getBitDepth();
+	}
+
+	public int[] getBlockSize(int level) {
+
+		return new int[]{pyramid.getTileWidth(level), pyramid.getTileHeight(level), Math.max(1, pyramid.getTileDepth(level))};
+	}
+
+	public ImageStack readBlock(int level, int c, int t, int x, int y, int z, int w, int h, int d) throws IOException {
+
+		if(x < 0 || y < 0 || z < 0 || w < 1 || h < 1 || d < 1 || x + w > pyramid.getWidth(level) || y + h > pyramid.getHeight(level)
+				|| z + d > pyramid.getDepth(level))
+			throw new IllegalArgumentException("The block (" + x + ", " + y + ", " + z + ", " + w + " x " + h + " x " + d + ") is outside of level " + level);
+		ImageStack stack = new ImageStack(w, h);
+		try {
+			for(int k = 0; k < d; k++)
+				stack.addSlice(null, readRegion(pyramid, level, t, c, z + k, x, y, w, h, true));
+		} catch(IOException e) {
+			throw e;
+		} catch(Exception e) {
+			throw new IOException(e.getMessage() != null ? e.getMessage() : e.toString(), e);
+		}
+		return stack;
 	}
 }

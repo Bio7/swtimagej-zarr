@@ -18,7 +18,8 @@ Status: prototype.
 - Calibration from the OME scale transformations (pixel size, z step, frame interval, units).
 - OME channels: colors, labels and display ranges; several channels open as a composite image.
 - Data types: uint8 → 8-bit, uint16 and int16 → 16-bit (int16 with the signed 16-bit
-  calibration), other types → 32-bit float.
+  calibration), other types → 32-bit float, or with the option **64-bit** float64, int32, uint32,
+  int64 and uint64 → 64-bit (double), exact (see "64-bit images" below).
 - Codecs of zarr-java: blosc, zstd, gzip, zlib, sharding and others. blosc and zstd include their
   native libraries for macOS (arm64, x86-64), Linux (arm64, x86-64) and Windows (x86-64).
 
@@ -97,7 +98,7 @@ the chunks decoded independently (Python).
 (Zarr v3, zstd, chunks 256, 512 or 1024), and the result can be opened directly:
 - all channels, slices and frames (axes t, c, z, y, x), the calibration (pixel size, z spacing,
   frame interval) and the channel colors, display ranges and labels;
-- 8-bit, 16-bit (signed 16-bit as int16), 32-bit, and RGB as three channels;
+- 8-bit, 16-bit (signed 16-bit as int16), 32-bit (float32), 64-bit (float64), and RGB as three channels;
 - the levels below the full resolution are 2 x 2 means, down to about the chunk size;
 - images, stacks and virtual stacks are written plane by plane in blocks;
 - for a pyramid image (Zarr or tiled TIFF/SVS opened with the pyramid view), the source can
@@ -127,7 +128,8 @@ Supported:
   - the SubIFDs of the first image (OME-TIFF);
   - the following images of the same aspect ratio (Aperio SVS and other slide scanners).
 - **Compression:** none, LZW, Deflate and PackBits, each with the horizontal or floating-point predictor, and JPEG (with shared JPEG tables, YCbCr or RGB).
-- **Pixels:** 8-bit, 16-bit (signed with an offset), 32-bit integer and float, and RGB.
+- **Pixels:** 8-bit, 16-bit (signed with an offset), 32 and 64-bit integer and float (as 32-bit
+  float, or exact as 64-bit with the option 64-bit), and RGB.
 - **Pixel size:** from OME-XML, the SVS `MPP` entry or the resolution tags.
 
 Not supported yet:
@@ -137,14 +139,54 @@ Not supported yet:
 
 The pyramid view works as for Zarr (see `TiledPyramid` and `PyramidView`).
 
+**Large TIFFs without levels** (one image in strips or tiles, e.g. a print file of
+55,000 x 58,000 pixels): when the image has more than 64 megapixels, the lower levels are
+computed from it (`ComputedLevels`). Level k holds the means of 2^k x 2^k pixels (RGB per
+channel).
+- The coarser levels (up to about 256 MB) are computed in one parallel pass over the whole image
+  when the overview is opened. For a 5 GB Deflate BigTIFF (55320 x 57844 RGB) this takes 9 s
+  locally and 12 s over HTTP.
+- The finer levels are computed band by band when the pyramid view needs them (about 0.3–0.6 s
+  per band).
+- Every pixel of every level was checked against the means of level 0.
+
+**From a URL:** File > Import > Large TIFF from URL... reads a TIFF, BigTIFF, OME-TIFF or slide
+from an http(s) server with range requests, reading only the tiles or strips that are needed. A
+TIFF without levels is read once as a whole for its computed levels; the dialog shows the size.
+
 Macro: `call("tiffswt.Tiff_Pyramid_Reader.open", "/data/slide.svs", "auto", "true");`
-(path, level, pyramid view).
+(path or URL, level, pyramid view).
+
+## Large JPEG images
+
+**File > Import > Large JPEG (local or URL)...** opens JPEGs of any size (up to 65535 x 65535)
+with the pyramid view, from a local file or an http(s) URL. The image is never decoded as a
+whole:
+- **Index:** when the file is opened, the reader stores an entry point for each row of MCUs (the
+  byte, the unused bits, the DC predictors).
+  - Without restart markers, this needs one Huffman pass, with no IDCT (4.5 s for a
+    55320 x 57844 JPEG of 200 MB).
+  - With restart markers, a scan for the markers is enough (1 s).
+- **Level 0:** decoded in strips, in parallel. The lower levels are computed from it as for large
+  TIFFs (the overview of the example in 6 s).
+- **Supported:** baseline and extended sequential Huffman JPEG, 8 bit, gray, YCbCr or RGB, all
+  sampling factors, with or without restart markers.
+- **Decoding:** the IDCT, the chroma upsampling and the colour conversion are those of libjpeg,
+  as in ImageIO. All test JPEGs decode to the same pixels as ImageIO (all samplings, with and
+  without restart markers, gray, odd sizes, also over HTTP), and so do regions of the large
+  example. ImageIO itself refuses images of that size.
+- **Not supported:** progressive, lossless, arithmetic-coded, 12-bit and CMYK JPEG. A local file
+  of these types is opened by ImageJ instead (in memory).
+
+Macro: `call("jpegswt.Jpeg_Pyramid_Reader.open", "/data/large.jpg", "auto", "true");`
+(path or URL, level, pyramid view).
 
 ## Large FITS images (astronomy)
 
 **File > Import > Large FITS (local or URL)...** opens FITS images of any size, from a local file
 or an http(s) URL, with the pyramid view:
-- Uncompressed FITS, BITPIX 8, 16, 32, -32, -64; the first image HDU (the primary HDU or an
+- Uncompressed FITS, BITPIX 8, 16, 32, 64, -32, -64 (32, 64 and -64 exact with the option
+  64-bit); the first image HDU (the primary HDU or an
   IMAGE extension); of a cube the first plane. Pixel types, orientation (FITS stores the bottom
   row first) and 16-bit handling as ImageJ's FITS reader.
 - No stored pyramid is needed: level k is every 2^k-th row and column (nearest neighbour), read
@@ -174,6 +216,31 @@ Tested (`FitsCheck`, `RemoteFitsCheck`):
   delivered about 1.5 MB/s, so the coarsest overview (every 128th row: about 100 MB) took 91 s.
   An overview needs every n-th row of the whole width, so remote reading suits fast servers or
   regions at full resolution; for repeated work, download the file.
+
+## 64-bit images
+
+32-bit float holds about 7 significant digits: integers above 16,777,216 (2^24) and float64
+values are rounded. With the option **64-bit (exact float64 and 32/64-bit integer values; twice
+the memory)** in the dialogs of the Zarr, TIFF and FITS readers, these data types open as 64-bit
+(double) images, exact (integers up to 2^53). The option is shown only for such data and is off
+by default. It matters e.g. for label images with more than 16.7 million labels, or for values
+with a large offset (1,000,000,000.25 is 1,000,000,000 in float).
+
+- All levels, the pyramid view, the status bar value, Measure, Analyze Particles, Extract Region,
+  Process Pyramid with Macro and Save As OME-Zarr (float64) work with 64-bit images (this needs
+  an SWTImageJ with 64-bit images, `ij.process.DoubleProcessor`).
+- Macros: the key `64-bit` in the options, e.g.
+  `run("Zarr (SWT)...", "open=[/data/labels.ome.zarr] level=2 pyramid 64-bit");`, or the last
+  argument of `call("zarrswt.Zarr_Reader.open", path, level, virtual, pyramid, "64-bit")`
+  (likewise `tiffswt.Tiff_Pyramid_Reader.open` and `fitsswt.Fits_Pyramid_Reader.open`).
+- Measure computes the variance and the moments of 32 and 64-bit images relative to the first
+  value, so values with a large offset keep their precision (e.g. a standard deviation of 310.92
+  of values around 1e9; the plain sum of squares gives 381.07).
+- Tested (`Bits64Check`): float64, uint32 and int64 as OME-Zarr, tiled TIFF (tifffile: deflate
+  with the floating point and the horizontal predictor) and FITS (astropy: BITPIX -64, 32 with
+  BZERO 2^31, 64): all levels exact with 64-bit, equal to float without it; Measure equal to an
+  exact two-pass computation, particles, Extract Region, Save As (float64) and Process (Add) exact
+  or equal to ImageJ on the whole 64-bit level.
 
 ## Analysing with all ImageJ functions: full or lower resolution
 
@@ -314,13 +381,24 @@ run("Extract Region from Pyramid...", "level=[0: 640 x 480 (0 MB)] all");
 run("Analyze Particles (Pyramid)...", "level=[0: 65536 x 65536] size=5-20000 circularity=0.00-1.00 block=4096 overlap=256 show display summarize");
 ```
 
+## Full resolution for 3D analyses (VolumeProvider)
+
+With an SWTImageJ that has `ij.gui.VolumeProvider`, the pyramid view also gives 3D tools the
+full resolution behind the displayed stack: the levels, their sizes and downsample factors in
+x, y and z, the chunk size and `readBlock(level, c, t, x, y, z, w, h, d)`. A 3D viewer can show a
+coarse level for speed and measure at level 0 in blocks. `VolumeProvider.of(imp)` returns the
+provider of an image, or null. With an older SWTImageJ the plugin works as before, without the
+interface (the class `PyramidVolumeView` is only loaded if the interface exists).
+
 ## Menu commands
 
 - File > Import > Zarr (SWT)... – a `.zarr` folder.
 - File > Import > Zarr Zip (SWT)... – a zipped Zarr store.
 - File > Import > Zarr URL (SWT)... – an http(s) address.
 - File > Import > Large FITS (local or URL)... – FITS images of any size (astronomy), also over HTTP.
-- File > Import > Slide or Tiled TIFF (SVS, NDPI, OME-TIFF)... – whole-slide images (Aperio SVS, Hamamatsu NDPI) and tiled or pyramidal TIFF (OME-TIFF, BigTIFF).
+- File > Import > Slide or Tiled TIFF (SVS, NDPI, OME-TIFF)... – whole-slide images (Aperio SVS, Hamamatsu NDPI) and tiled or pyramidal TIFF (OME-TIFF, BigTIFF), also large TIFFs without levels (computed levels).
+- File > Import > Large TIFF from URL... – the same from an http(s) URL (range requests).
+- File > Import > Large JPEG (local or URL)... – JPEGs of any size, decoded in strips, with computed levels.
 - Image > Extract Region from Pyramid... – a region of a finer level as an image.
 - Analyze > Analyze Particles (Pyramid)... – the particle analysis of a finer level, block by block.
 - Analyze > Measure (Pyramid)... – measurements of selections at a finer level.
@@ -339,8 +417,8 @@ With the command: `run("Zarr (SWT)...", "open=/data/image.ome.zarr level=1 virtu
 
 Requires Java 21 and Maven. Copy `org.eclipse.swt.imagej_*.jar` from your SWTImageJ
 installation (folder `plugins`) to `lib/org.eclipse.swt.imagej.jar`, or pass its location
-with `-Dswtimagej.jar=...`. The jar must contain the pyramid API (`ij.gui.ViewportProvider`):
-until it is released, build it from the SWTImageJ branch `pyramid-view`. The build only reads
+with `-Dswtimagej.jar=...`. The jar must contain the pyramid API (`ij.gui.ViewportProvider`
+and `ij.gui.VolumeProvider`): until it is released, build it from the SWTImageJ branch `pyramid-view`. The build only reads
 this jar; it does not change SWTImageJ. Then:
 
 ```
@@ -382,7 +460,7 @@ mvn package -Pinstall-into-swtimagej -Dswtimagej.plugins=/path/to/SWTImageJ/plug
 
 ## License
 
-Eclipse Public License 2.0 (see LICENSE), also the TIFF and FITS readers. zarr-java and the
+Eclipse Public License 2.0 (see LICENSE), also the TIFF, FITS and JPEG readers. zarr-java and the
 libraries in `plugins/jars` have their own permissive licenses (MIT, Apache-2.0, BSD); see
 THIRD-PARTY-NOTICES.md and the folder `licenses`. No library is under the GPL or LGPL (OkHttp
 contains the Public Suffix List data, MPL-2.0).

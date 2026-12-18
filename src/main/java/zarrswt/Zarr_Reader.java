@@ -40,6 +40,8 @@ import ij.process.LUT;
 public class Zarr_Reader implements PlugIn {
 
 	private static final String PREF = "zarrswt.";
+	/* The macro key is the first word: "64-bit" */
+	public static final String BITS64_LABEL = "64-bit (exact float64 and 32/64-bit integer values; twice the memory)";
 
 	@Override
 	public void run(String arg) {
@@ -105,7 +107,7 @@ public class Zarr_Reader implements PlugIn {
 	static final class Options {
 
 		int level;
-		boolean virtual, pyramid;
+		boolean virtual, pyramid, bits64;
 	}
 
 	private Options options(ZarrImage image) {
@@ -118,6 +120,8 @@ public class Zarr_Reader implements PlugIn {
 			o.level = Math.max(0, Math.min(image.getLevels().size() - 1, o.level));
 			o.virtual = macro.contains("virtual");
 			o.pyramid = macro.contains("pyramid");
+			o.bits64 = macro.contains("64-bit");
+			image.set64Bit(o.bits64);
 			return o;
 		}
 		List<String> labels = new ArrayList<>(image.describeLevels().values());
@@ -133,6 +137,8 @@ public class Zarr_Reader implements PlugIn {
 		gd.addCheckbox("Virtual stack (planes read when shown)", Prefs.get(PREF + "virtual", bigger));
 		if(labels.size() > 1)
 			gd.addCheckbox("Pyramid view (finer levels when zoomed in)", pyramidPref);
+		if(image.has64BitData())
+			gd.addCheckbox(BITS64_LABEL, Prefs.get(PREF + "64bit", false));
 		gd.addMessage("Level 0 is the full resolution. A virtual stack opens at once and\nneeds only the memory of the shown plane. The pyramid view shows\nthe detail of the finer levels when zoomed in (the image is the chosen level).");
 		gd.showDialog();
 		if(gd.wasCanceled())
@@ -141,13 +147,18 @@ public class Zarr_Reader implements PlugIn {
 		o.level = gd.getNextChoiceIndex();
 		o.virtual = gd.getNextBoolean();
 		o.pyramid = labels.size() > 1 && gd.getNextBoolean();
+		if(image.has64BitData()) {
+			o.bits64 = gd.getNextBoolean();
+			Prefs.set(PREF + "64bit", o.bits64);
+		}
+		image.set64Bit(o.bits64);
 		Prefs.set(PREF + "virtual", o.virtual);
 		if(labels.size() > 1)
 			Prefs.set(PREF + "pyramid", o.pyramid);
 		if(ij.plugin.frame.Recorder.record) {
 			ij.plugin.frame.Recorder.setCommand(null);
 			ij.plugin.frame.Recorder.recordString("call(\"zarrswt.Zarr_Reader.open\", \"" + image.getLocation().replace("\\", "/") + "\", \"" + o.level
-					+ "\", \"" + o.virtual + "\", \"" + o.pyramid + "\");\n");
+					+ "\", \"" + o.virtual + "\", \"" + o.pyramid + "\"" + (o.bits64 ? ", \"64-bit\"" : "") + ");\n");
 		}
 		return o;
 	}
@@ -169,8 +180,19 @@ public class Zarr_Reader implements PlugIn {
 	 */
 	public static String open(String location, String level, String virtual, String pyramid) {
 
+		return open(location, level, virtual, pyramid, "");
+	}
+
+	/**
+	 * For macros: {@code call("zarrswt.Zarr_Reader.open", location, level, virtual, pyramid, "64-bit");}
+	 * as open(location, level, virtual, pyramid); "64-bit" (or "true"): float64 and 32/64-bit
+	 * integer data as exact 64-bit (double) pixels instead of 32-bit float.
+	 */
+	public static String open(String location, String level, String virtual, String pyramid, String bits64) {
+
 		try {
 			ZarrImage image = ZarrImage.open(location);
+			image.set64Bit("64-bit".equalsIgnoreCase(bits64) || "true".equalsIgnoreCase(bits64));
 			int l = "auto".equals(level) ? PyramidView.suggestOverview(image, 16)
 					: Math.max(0, Math.min(image.getLevels().size() - 1, (int)ij.util.Tools.parseDouble(level, 0)));
 			ImagePlus imp = open(image, l, Boolean.parseBoolean(virtual), Boolean.parseBoolean(pyramid));
@@ -276,7 +298,7 @@ public class Zarr_Reader implements PlugIn {
 		imp.setProperty("ZarrImage", image);
 		PyramidView view = null;
 		if(pyr) {
-			view = new PyramidView(image, level, imp);
+			view = PyramidView.create(image, level, imp);
 			imp.setViewportProvider(view);
 		}
 		closeWith(imp, image, view);

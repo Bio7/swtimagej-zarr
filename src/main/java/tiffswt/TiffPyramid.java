@@ -16,9 +16,7 @@ import java.awt.image.Raster;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -30,6 +28,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import fitsswt.FitsSource;
+import zarrswt.ComputedLevels;
 import zarrswt.Tile;
 import zarrswt.TiledPyramid;
 
@@ -81,16 +81,22 @@ public final class TiffPyramid implements TiledPyramid {
 		}
 	}
 
+	/* The local file (null for a URL) */
 	private final Path path;
-	private final FileChannel channel;
+	/* The bytes: a local file or an http(s) URL (range requests) */
+	private final FitsSource channel;
 	private final boolean bigTiff;
 	private final ByteOrder order;
 	private final List<Ifd> levels;
 	private final Ifd base;
-	private final int bitDepth;
+	private volatile int bitDepth;
 	private final TileCacheAccess cache = new TileCacheAccess(256L << 20);
+	/* A large image without stored levels: its lower levels computed from level 0 (see ComputedLevels) */
+	private final ComputedLevels computed;
+	/** Images with only level 0 and more pixels than this get computed levels (64 megapixels; settable for tests). */
+	public static volatile long computedLevelsPixels = 64L << 20;
 
-	private TiffPyramid(Path path, FileChannel channel, boolean bigTiff, ByteOrder order, List<Ifd> levels) {
+	private TiffPyramid(Path path, FitsSource channel, boolean bigTiff, ByteOrder order, List<Ifd> levels) {
 
 		this.path = path;
 		this.channel = channel;
@@ -99,12 +105,39 @@ public final class TiffPyramid implements TiledPyramid {
 		this.levels = levels;
 		this.base = levels.get(0);
 		this.bitDepth = bitDepth(base);
+		this.computed = levels.size() == 1 && base.ndpi == null && (long)base.width * base.height > computedLevelsPixels
+				? new ComputedLevels(this, this::readLevel0Uncached)
+				: null;
+	}
+
+	/** True if the level is computed from level 0 (the image has no stored levels, see ComputedLevels). */
+	public boolean isComputed(int level) {
+
+		return computed != null && level > 0;
+	}
+
+	/** The computed levels of a large image without stored levels, or null. */
+	public ComputedLevels getComputedLevels() {
+
+		return computed;
 	}
 
 	/** Opens a TIFF file and finds its levels. */
 	public static TiffPyramid open(Path path) throws IOException {
 
-		FileChannel ch = FileChannel.open(path, StandardOpenOption.READ);
+		return open(path, FitsSource.open(path.toString()));
+	}
+
+	/** Opens a local TIFF file or an http(s) URL (the server must support range requests). */
+	public static TiffPyramid open(String location) throws IOException {
+
+		FitsSource src = FitsSource.open(location);
+		return open(src.isRemote() ? null : Path.of(location.trim()), src);
+	}
+
+	private static TiffPyramid open(Path path, FitsSource ch) throws IOException {
+
+		String fileName = ch.getName();
 		try {
 			ByteBuffer head = read(ch, 0, 16, ByteOrder.BIG_ENDIAN);
 			int bo = head.getShort(0) & 0xffff;
@@ -114,7 +147,7 @@ public final class TiffPyramid implements TiledPyramid {
 			else if(bo == 0x4d4d)
 				order = ByteOrder.BIG_ENDIAN;
 			else
-				throw new IOException("Not a TIFF file: " + path.getFileName());
+				throw new IOException("Not a TIFF file: " + fileName);
 			head.order(order);
 			int magic = head.getShort(2) & 0xffff;
 			boolean big;
@@ -126,13 +159,13 @@ public final class TiffPyramid implements TiledPyramid {
 				big = true;
 				first = head.getLong(8);
 			} else
-				throw new IOException("Not a TIFF file (magic " + magic + "): " + path.getFileName());
+				throw new IOException("Not a TIFF file (magic " + magic + "): " + fileName);
 			/*
 			 * Hamamatsu NDPI: a classic TIFF with 64-bit offsets (files larger than 4 GB): the
 			 * first IFD offset and the next IFD offsets have 8 bytes, the high 32 bits of the tag
 			 * values follow each IFD (as tifffile reads it)
 			 */
-			boolean ndpi = !big && order == ByteOrder.LITTLE_ENDIAN && path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".ndpi");
+			boolean ndpi = !big && order == ByteOrder.LITTLE_ENDIAN && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".ndpi");
 			if(ndpi)
 				first = head.getLong(4);
 			Parser parser = new Parser(ch, big, order, ndpi);
@@ -146,7 +179,7 @@ public final class TiffPyramid implements TiledPyramid {
 				next = parser.nextOffset;
 			}
 			if(chain.isEmpty())
-				throw new IOException("No image in " + path.getFileName());
+				throw new IOException("No image in " + fileName);
 			Ifd b = chain.get(0);
 			List<Ifd> levels = new ArrayList<>();
 			levels.add(b);
@@ -241,15 +274,17 @@ public final class TiffPyramid implements TiledPyramid {
 			throw new IOException("Unsupported compression: " + TiffCodecs.name(f.compression));
 		if(f.planar == 2 && f.spp > 1)
 			throw new IOException("Separate color planes (PlanarConfiguration 2) are not supported");
-		if(f.bps != 8 && f.bps != 16 && f.bps != 32)
+		if(f.bps != 8 && f.bps != 16 && f.bps != 32 && f.bps != 64)
 			throw new IOException("Unsupported bits per sample: " + f.bps);
+		if(f.bps == 64 && f.compression == TiffCodecs.JPEG)
+			throw new IOException("JPEG with 64 bits per sample is not supported");
 		if(f.offsets == null || f.counts == null)
 			throw new IOException("No tile or strip offsets");
 	}
 
 	private static int bitDepth(Ifd f) {
 
-		if(f.spp >= 3 && (f.photometric == 2 || f.photometric == 6 || f.compression == TiffCodecs.JPEG))
+		if(f.spp >= 3 && f.bps <= 16 && (f.photometric == 2 || f.photometric == 6 || f.compression == TiffCodecs.JPEG))
 			return 24;
 		if(f.bps == 8)
 			return 8;
@@ -258,28 +293,26 @@ public final class TiffPyramid implements TiledPyramid {
 		return 32;
 	}
 
-	private static ByteBuffer read(FileChannel ch, long pos, int n, ByteOrder order) throws IOException {
+	/* n bytes at pos (beyond the end of the file: zeros) */
+	static ByteBuffer read(FitsSource ch, long pos, int n, ByteOrder order) throws IOException {
 
-		ByteBuffer b = ByteBuffer.allocate(n).order(order);
-		while(b.hasRemaining()) {
-			int r = ch.read(b, pos + b.position());
-			if(r < 0)
-				break;
-		}
-		b.flip();
-		return b;
+		byte[] b = new byte[n];
+		int available = (int)Math.max(0, Math.min(n, ch.length() - pos));
+		if(available > 0)
+			ch.readSegments(new long[]{pos}, available, b);
+		return ByteBuffer.wrap(b).order(order);
 	}
 
 	/* Reads the IFDs */
 	private static final class Parser {
 
-		final FileChannel ch;
+		final FitsSource ch;
 		final boolean big;
 		final ByteOrder order;
 		final boolean ndpi;
 		long nextOffset;
 
-		Parser(FileChannel ch, boolean big, ByteOrder order, boolean ndpi) {
+		Parser(FitsSource ch, boolean big, ByteOrder order, boolean ndpi) {
 
 			this.ch = ch;
 			this.big = big;
@@ -501,9 +534,34 @@ public final class TiffPyramid implements TiledPyramid {
 		}
 	}
 
+	/** The local file, or null for a URL (see getLocation()). */
 	public Path getPath() {
 
 		return path;
+	}
+
+	/** The file name (of a file or URL). */
+	public String getName() {
+
+		return channel.getName();
+	}
+
+	/** The path or URL. */
+	public String getLocation() {
+
+		return channel.getLocation();
+	}
+
+	/** The length of the file in bytes. */
+	public long getFileLength() {
+
+		return channel.length();
+	}
+
+	/** True if the TIFF is read from an http(s) URL. */
+	public boolean isRemote() {
+
+		return channel.isRemote();
 	}
 
 	public boolean isBigTiff() {
@@ -511,45 +569,77 @@ public final class TiffPyramid implements TiledPyramid {
 		return bigTiff;
 	}
 
+	/** The image file directory of a stored level (a computed level: the one of level 0). */
 	public Ifd getIfd(int level) {
 
-		return levels.get(level);
+		return levels.get(isComputed(level) ? 0 : level);
 	}
 
 	@Override
 	public int getLevelCount() {
 
-		return levels.size();
+		return computed != null ? computed.getLevelCount() : levels.size();
 	}
 
 	@Override
 	public int getWidth(int level) {
 
-		return levels.get(level).width;
+		return isComputed(level) ? computed.getWidth(level) : levels.get(level).width;
 	}
 
 	@Override
 	public int getHeight(int level) {
 
-		return levels.get(level).height;
+		return isComputed(level) ? computed.getHeight(level) : levels.get(level).height;
 	}
 
 	@Override
 	public int getTileWidth(int level) {
 
-		return levels.get(level).tileWidth;
+		return isComputed(level) ? ComputedLevels.TILE : levels.get(level).tileWidth;
 	}
 
 	@Override
 	public int getTileHeight(int level) {
 
-		return levels.get(level).tileHeight;
+		return isComputed(level) ? ComputedLevels.TILE : levels.get(level).tileHeight;
+	}
+
+	/* Computed levels: exactly 2^k level-0 pixels per pixel */
+	@Override
+	public double[] getDownsample(int level) {
+
+		return isComputed(level) ? new double[]{1 << level, 1 << level} : null;
 	}
 
 	@Override
 	public int getBitDepth() {
 
 		return bitDepth;
+	}
+
+	/**
+	 * True if the samples have values that 32-bit float can't hold exactly: 64-bit float and
+	 * 32 or 64-bit integers.
+	 */
+	public boolean has64BitData() {
+
+		return base.bps == 64 || base.bps == 32 && base.sampleFormat != 3;
+	}
+
+	/**
+	 * Reads the pixels as 64-bit (double) instead of 32-bit float, for the samples of
+	 * has64BitData(); the default is 32-bit. Frees the cached tiles: set it before reading.
+	 */
+	public void set64Bit(boolean use64) {
+
+		int bits = use64 && has64BitData() ? 64 : bitDepth(base);
+		if(bits != bitDepth) {
+			bitDepth = bits;
+			cache.clear();
+			if(computed != null)
+				computed.reset();
+		}
 	}
 
 	/** True for 16-bit signed data (shifted by 32768, see ImageJ's signed 16-bit calibration). */
@@ -561,12 +651,23 @@ public final class TiffPyramid implements TiledPyramid {
 	@Override
 	public Tile getCachedTile(int level, int t, int c, int z, int tileX, int tileY) {
 
+		if(isComputed(level))
+			return computed.getCachedTile(level, tileX, tileY);
 		return cache.get(level, tileX, tileY);
 	}
 
 	@Override
 	public Tile readTile(int level, int t, int c, int z, int tileX, int tileY) throws IOException {
 
+		if(isComputed(level)) {
+			try {
+				return computed.readTile(level, tileX, tileY);
+			} catch(IOException | RuntimeException e) {
+				throw e;
+			} catch(Exception e) {
+				throw new IOException(e);
+			}
+		}
 		Tile tile = cache.get(level, tileX, tileY);
 		if(tile != null)
 			return tile;
@@ -577,6 +678,21 @@ public final class TiffPyramid implements TiledPyramid {
 			cache.put(level, tileX, tileY, tile, (long)f.tileWidth * f.tileHeight * Math.max(1, bitDepth / 8));
 			return tile;
 		}
+		tile = readUncached(f, level, tileX, tileY);
+		cache.put(level, tileX, tileY, tile, (long)tile.width * tile.height * Math.max(1, bitDepth / 8));
+		return tile;
+	}
+
+	/* A tile of level 0 for the computed levels: read without the cache (each tile is read once by a pass) */
+	private Tile readLevel0Uncached(int tileX, int tileY) throws IOException {
+
+		Tile tile = cache.get(0, tileX, tileY);
+		return tile != null ? tile : readUncached(base, 0, tileX, tileY);
+	}
+
+	/* Reads and decodes a stored tile or strip */
+	private Tile readUncached(Ifd f, int level, int tileX, int tileY) throws IOException {
+
 		int index = f.tiled ? tileY * f.tilesAcross() + tileX : tileY;
 		if(index >= f.offsets.length)
 			throw new IOException("No tile " + tileX + ", " + tileY + " in level " + level);
@@ -591,9 +707,7 @@ public final class TiffPyramid implements TiledPyramid {
 			byte[] data = read(channel, f.offsets[index], (int)count, order).array();
 			pixels = decode(f, data, f.tileWidth, rows);
 		}
-		tile = new Tile(x, y, f.tileWidth, rows, pixels);
-		cache.put(level, tileX, tileY, tile, (long)f.tileWidth * rows * Math.max(1, bitDepth / 8));
-		return tile;
+		return new Tile(x, y, f.tileWidth, rows, pixels);
 	}
 
 	/* For Ndpi: bytes of the file, a decoded JPEG in ImageJ form */
@@ -662,6 +776,55 @@ public final class TiffPyramid implements TiledPyramid {
 				for(int i = 0; i < n; i++)
 					px[i] = (short)(px[i] + 32768);
 			return px;
+		}
+		if(bitDepth == 64 || f.bps == 64) {
+			/* 64-bit pixels (or 64-bit samples as 32-bit float) */
+			double[] px = new double[n];
+			if(f.bps == 64 && f.sampleFormat == 3) {
+				double[] v;
+				if(f.predictor == 3)
+					v = TiffCodecs.unpredictDouble(raw, w, rows, f.spp);
+				else {
+					v = new double[n * f.spp];
+					bb.asDoubleBuffer().get(v, 0, Math.min(v.length, raw.length / 8));
+				}
+				for(int i = 0; i < n; i++)
+					px[i] = v[i * f.spp];
+			} else if(f.bps == 64) {
+				long[] v = new long[n * f.spp];
+				bb.asLongBuffer().get(v, 0, Math.min(v.length, raw.length / 8));
+				if(f.predictor == 2)
+					TiffCodecs.unpredict64(v, w, rows, f.spp);
+				boolean unsigned = f.sampleFormat != 2;
+				for(int i = 0; i < n; i++) {
+					long s = v[i * f.spp];
+					px[i] = unsigned && s < 0 ? s + 18446744073709551616.0 : s;
+				}
+			} else if(f.sampleFormat == 3) {
+				float[] v;
+				if(f.predictor == 3)
+					v = TiffCodecs.unpredictFloat(raw, w, rows, f.spp);
+				else {
+					v = new float[n * f.spp];
+					bb.asFloatBuffer().get(v, 0, Math.min(v.length, raw.length / 4));
+				}
+				for(int i = 0; i < n; i++)
+					px[i] = v[i * f.spp];
+			} else {
+				int[] v = new int[n * f.spp];
+				bb.asIntBuffer().get(v, 0, Math.min(v.length, raw.length / 4));
+				if(f.predictor == 2)
+					TiffCodecs.unpredict32(v, w, rows, f.spp);
+				boolean unsigned = f.sampleFormat != 2;
+				for(int i = 0; i < n; i++)
+					px[i] = unsigned ? v[i * f.spp] & 0xffffffffL : v[i * f.spp];
+			}
+			if(bitDepth == 64)
+				return px;
+			float[] f32 = new float[n];
+			for(int i = 0; i < n; i++)
+				f32[i] = (float)px[i];
+			return f32;
 		}
 		/* 32-bit: float, or integers as float */
 		float[] px = new float[n];
@@ -778,9 +941,9 @@ public final class TiffPyramid implements TiledPyramid {
 
 		Map<String, String> m = new LinkedHashMap<>();
 		int bytes = bitDepth == 24 ? 4 : bitDepth / 8;
-		for(int i = 0; i < levels.size(); i++) {
-			Ifd f = levels.get(i);
-			m.put(String.valueOf(i), String.format(Locale.ROOT, "%d: %d x %d (%s)", i, f.width, f.height, zarrswtBytes((long)f.width * f.height * bytes)));
+		for(int i = 0; i < getLevelCount(); i++) {
+			int w = getWidth(i), h = getHeight(i);
+			m.put(String.valueOf(i), String.format(Locale.ROOT, "%d: %d x %d (%s%s)", i, w, h, zarrswtBytes((long)w * h * bytes), isComputed(i) ? ", computed" : ""));
 		}
 		return m;
 	}
@@ -798,17 +961,17 @@ public final class TiffPyramid implements TiledPyramid {
 	public void clearCache() {
 
 		cache.clear();
+		if(computed != null)
+			computed.clearCache();
 	}
 
 	@Override
 	public void close() {
 
 		cache.clear();
-		try {
-			channel.close();
-		} catch(IOException e) {
-			// ignore
-		}
+		if(computed != null)
+			computed.reset();
+		channel.close();
 	}
 
 	/* An LRU cache of the tiles (level, x, y), limited by bytes */

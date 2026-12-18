@@ -45,7 +45,7 @@ import dev.zarr.zarrjava.store.StoreHandle;
  * A Zarr image (an OME-Zarr multiscale image or a single Zarr array) as a pyramid:
  * the resolution levels with their sizes, the axes (t, c, z, y, x), the pixel sizes,
  * the channels, and reads of planes, regions and cached tiles in ImageJ pixel arrays
- * (byte[], short[], float[]). It has no user interface: the importer uses it for
+ * (byte[], short[], float[], double[] with set64Bit()). It has no user interface: the importer uses it for
  * images and virtual stacks, a pyramid viewer can use it for the tiles of the
  * visible region at the level of the magnification (see {@link #levelFor(double)}
  * and {@link #readTile}).
@@ -127,6 +127,8 @@ public final class ZarrImage implements TiledPyramid {
 	private final double frameInterval;
 	private final ucar.ma2.DataType dataType;
 	private final TileCache cache = new TileCache(256L << 20);
+	/* 64-bit (double) pixels for data types that 32-bit float can't hold exactly (see set64Bit()) */
+	private volatile boolean use64;
 
 	private ZarrImage(Store store, String location, String name, boolean ome, List<Level> levels, List<Channel> channels,
 			String unitXY, String unitZ, String unitT, double frameInterval) {
@@ -435,7 +437,10 @@ public final class ZarrImage implements TiledPyramid {
 		return levels.get(0).array.metadata().dataType().toString().toLowerCase(Locale.ROOT);
 	}
 
-	/** The ImageJ bit depth: 8 (uint8), 16 (uint16, int16 with a signed calibration) or 32 (other types as float). */
+	/**
+	 * The ImageJ bit depth: 8 (uint8), 16 (uint16, int16 with a signed calibration), 64 (float64
+	 * and 32/64-bit integers, if set64Bit(true)) or 32 (other types as float).
+	 */
 	@Override
 	public int getBitDepth() {
 
@@ -446,8 +451,47 @@ public final class ZarrImage implements TiledPyramid {
 			case SHORT:
 				return 16;
 			default:
-				return 32;
+				return use64 && has64BitData() ? 64 : 32;
 		}
+	}
+
+	/**
+	 * True if the data type has values that 32-bit float can't hold exactly: float64 and 32 or
+	 * 64-bit integers (e.g. label images with more than 16,777,216 labels). With 64-bit
+	 * (double) pixels they are exact (integers up to 2^53).
+	 */
+	public boolean has64BitData() {
+
+		switch(dataType) {
+			case DOUBLE:
+			case INT:
+			case UINT:
+			case LONG:
+			case ULONG:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/**
+	 * Reads the pixels as 64-bit (double) instead of 32-bit float, for the data types of
+	 * has64BitData(); the default is 32-bit. Frees the cached tiles: set it before reading.
+	 */
+	public void set64Bit(boolean use64) {
+
+		if(this.use64 == use64)
+			return;
+		this.use64 = use64;
+		cache.clear();
+		synchronized(planeBlocks) {
+			planeBlocks.clear();
+		}
+	}
+
+	public boolean is64Bit() {
+
+		return getBitDepth() == 64;
 	}
 
 	/** True for int16: the pixels are shifted by 32768 (ImageJ's signed 16-bit calibration). */
@@ -591,31 +635,58 @@ public final class ZarrImage implements TiledPyramid {
 				out = dst;
 				break;
 			}
+			case 64: {
+				double[] dst = new double[n];
+				if(storage instanceof double[])
+					System.arraycopy(storage, 0, dst, 0, n);
+				else
+					toDouble(data, storage, dst);
+				out = dst;
+				break;
+			}
 			default: {
 				float[] dst = new float[n];
 				if(storage instanceof float[])
 					System.arraycopy(storage, 0, dst, 0, n);
 				else {
-					ucar.ma2.IndexIterator it = data.getIndexIterator();
-					boolean unsigned = data.getDataType().isUnsigned();
-					for(int i = 0; i < n && it.hasNext(); i++) {
-						Object v = it.getObjectNext();
-						double d = ((Number)v).doubleValue();
-						if(unsigned && d < 0) {
-							if(v instanceof Integer)
-								d += 4294967296.0;
-							else if(v instanceof Long)
-								d += 18446744073709551616.0;
-							else if(v instanceof Byte)
-								d += 256;
-						}
-						dst[i] = (float)d;
-					}
+					double[] d = new double[n];
+					toDouble(data, storage, d);
+					for(int i = 0; i < n; i++)
+						dst[i] = (float)d[i];
 				}
 				out = dst;
 			}
 		}
 		return transpose ? transpose(out, w, h) : out;
+	}
+
+	/* The values of a read region as double (unsigned integer types without the sign) */
+	private static void toDouble(ucar.ma2.Array data, Object storage, double[] dst) {
+
+		int n = dst.length;
+		boolean unsigned = data.getDataType().isUnsigned();
+		if(storage instanceof int[] s) {
+			for(int i = 0; i < n; i++)
+				dst[i] = unsigned ? s[i] & 0xFFFFFFFFL : s[i];
+		} else if(storage instanceof long[] s) {
+			for(int i = 0; i < n; i++)
+				dst[i] = unsigned && s[i] < 0 ? s[i] + 18446744073709551616.0 : s[i];
+		} else if(storage instanceof byte[] s) {
+			for(int i = 0; i < n; i++)
+				dst[i] = unsigned ? s[i] & 255 : s[i];
+		} else if(storage instanceof short[] s) {
+			for(int i = 0; i < n; i++)
+				dst[i] = unsigned ? s[i] & 65535 : s[i];
+		} else if(storage instanceof float[] s) {
+			for(int i = 0; i < n; i++)
+				dst[i] = s[i];
+		} else if(storage instanceof double[] s) {
+			System.arraycopy(s, 0, dst, 0, n);
+		} else {
+			ucar.ma2.IndexIterator it = data.getIndexIterator();
+			for(int i = 0; i < n && it.hasNext(); i++)
+				dst[i] = ((Number)it.getObjectNext()).doubleValue();
+		}
 	}
 
 	/* The data was read as x rows of y: to y rows of x */
@@ -630,6 +701,13 @@ public final class ZarrImage implements TiledPyramid {
 		}
 		if(a instanceof short[]) {
 			short[] s = (short[])a, d = new short[s.length];
+			for(int x = 0; x < w; x++)
+				for(int y = 0; y < h; y++)
+					d[y * w + x] = s[x * h + y];
+			return d;
+		}
+		if(a instanceof double[]) {
+			double[] s = (double[])a, d = new double[s.length];
 			for(int x = 0; x < w; x++)
 				for(int y = 0; y < h; y++)
 					d[y * w + x] = s[x * h + y];
@@ -719,6 +797,12 @@ public final class ZarrImage implements TiledPyramid {
 	public int getTileHeight(int level) {
 
 		return levels.get(level).chunk(Y);
+	}
+
+	@Override
+	public int getTileDepth(int level) {
+
+		return levels.get(level).chunk(Z);
 	}
 
 	/** A short description of the levels (for the dialog and the info). */

@@ -93,6 +93,8 @@ public class ZarrVirtualStack extends VirtualStack {
 			return new ShortProcessor(w, h, (short[])pixels, null);
 		if(pixels instanceof float[])
 			return new FloatProcessor(w, h, (float[])pixels);
+		if(pixels instanceof double[])
+			return new ij.process.DoubleProcessor(w, h, (double[])pixels);
 		return new ByteProcessor(w, h);
 	}
 

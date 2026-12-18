@@ -109,6 +109,13 @@ public class Pyramid_Measure implements PlugIn {
 		long inThreshold;
 		long[] histogram;
 		double histMin, histMax; // 32-bit: the range of the histogram
+		/*
+		 * 32 and 64-bit: the sums are of v - shift (shift: the first value), so that values with a
+		 * large offset (e.g. 1e9 + small differences) keep their precision in the variance and the
+		 * moments (the formula sum2 - sum^2 / n cancels otherwise). 0 for 8, 16 bit and RGB.
+		 */
+		double shift;
+		boolean shifted;
 	}
 
 	/**
@@ -136,12 +143,13 @@ public class Pyramid_Measure implements PlugIn {
 		int bits = p.getBitDepth();
 		boolean needHistogram = (measurements & (Measurements.MODE | Measurements.MEDIAN)) != 0;
 		Stats st = new Stats();
-		st.histogram = needHistogram && bits != 32 ? new long[bits == 16 ? 65536 : 256] : null;
+		boolean real = bits == 32 || bits == 64; // float or double: the histogram in the range of the values
+		st.histogram = needHistogram && !real ? new long[bits == 16 ? 65536 : 256] : null;
 		int[] plane = PyramidTools.plane(imp, view, level);
 		double[] weights = ColorProcessor.getWeightingFactors();
 		Rectangle b = lroi.getBounds().intersection(new Rectangle(0, 0, lw, lh));
-		/* 32-bit with mode or median: a second pass for the histogram in the range of the first */
-		int passes = bits == 32 && needHistogram ? 2 : 1;
+		/* 32 or 64-bit with mode or median: a second pass for the histogram in the range of the first */
+		int passes = real && needHistogram ? 2 : 1;
 		for(int pass = 1; pass <= passes; pass++) {
 			boolean stats = pass == 1;
 			if(pass == 2) {
@@ -254,7 +262,9 @@ public class Pyramid_Measure implements PlugIn {
 					int c = a[i];
 					bin = (int)(((c >> 16) & 255) * w[0] + ((c >> 8) & 255) * w[1] + (c & 255) * w[2] + 0.5);
 					v = bin;
-				} else
+				} else if(px instanceof double[] a)
+					v = a[i];
+				else
 					v = ((float[])px)[i];
 				boolean inside = thresholded && bits != 24 && v >= lower && v <= upper;
 				if(limit && !inside)
@@ -262,12 +272,17 @@ public class Pyramid_Measure implements PlugIn {
 				if(stats) {
 					if(thresholded ? inside : v != 0)
 						st.inThreshold++;
+					if(!st.shifted && (bits == 32 || bits == 64) && Double.isFinite(v)) {
+						st.shift = v;
+						st.shifted = true;
+					}
+					double d = v - st.shift;
 					st.n++;
-					st.sum += v;
-					double v2 = v * v;
-					st.sum2 += v2;
-					st.sum3 += v2 * v;
-					st.sum4 += v2 * v2;
+					st.sum += d;
+					double d2 = d * d;
+					st.sum2 += d2;
+					st.sum3 += d2 * d;
+					st.sum4 += d2 * d2;
 					if(v < st.min)
 						st.min = v;
 					if(v > st.max)
@@ -278,8 +293,8 @@ public class Pyramid_Measure implements PlugIn {
 					st.sumXX += cx * cx;
 					st.sumYY += cy * cy;
 					st.sumXY += cx * cy;
-					st.sumXV += cx * v;
-					st.sumYV += cy * v;
+					st.sumXV += cx * d;
+					st.sumYV += cy * d;
 					if(bits == 24) {
 						int c = ((int[])px)[i];
 						double f = (float)(((c >> 16) & 255) * w[0] + ((c >> 8) & 255) * w[1] + (c & 255) * w[2]);
@@ -311,7 +326,8 @@ public class Pyramid_Measure implements PlugIn {
 			rt.setLabel(label, rt.size() - 1);
 		long n = st.n;
 		double area = n * pw * ph;
-		double mean = n > 0 ? st.sum / n : Double.NaN;
+		double mean = n > 0 ? st.shift + st.sum / n : Double.NaN;
+		double meanShifted = n > 0 ? st.sum / n : Double.NaN; // of v - shift (the moments)
 		double var = n > 1 ? (st.sum2 - st.sum * st.sum / n) / (n - 1) : 0;
 		double sd = Math.sqrt(Math.max(0, var));
 		boolean signed16 = cal.isSigned16Bit();
@@ -335,7 +351,9 @@ public class Pyramid_Measure implements PlugIn {
 			rt.addValue("Y", cal.getY(yc, 0));
 		}
 		if((m & Measurements.CENTER_OF_MASS) != 0) {
-			double s1 = bits == 24 ? st.rgb1 : st.sum, sx = bits == 24 ? st.rgbXV : st.sumXV, sy = bits == 24 ? st.rgbYV : st.sumYV;
+			/* The sums of v: those of v - shift plus shift times the sums of the positions */
+			double s1 = bits == 24 ? st.rgb1 : st.sum + n * st.shift, sx = bits == 24 ? st.rgbXV : st.sumXV + st.shift * st.sumX,
+					sy = bits == 24 ? st.rgbYV : st.sumYV + st.shift * st.sumY;
 			rt.addValue("XM", s1 != 0 ? cal.getX(sx / s1) : cal.getX(xc));
 			rt.addValue("YM", s1 != 0 ? cal.getY(sy / s1, 0) : cal.getY(yc, 0));
 		}
@@ -386,13 +404,16 @@ public class Pyramid_Measure implements PlugIn {
 		}
 		if((m & Measurements.INTEGRATED_DENSITY) != 0) {
 			rt.addValue("IntDen", area * (mean + offset));
-			rt.addValue("RawIntDen", st.sum + n * offset);
+			rt.addValue("RawIntDen", st.sum + n * st.shift + n * offset);
 		}
 		if((m & Measurements.MEDIAN) != 0)
 			rt.addValue("Median", hist[1] + offset);
 		if((m & Measurements.SKEWNESS) != 0 || (m & Measurements.KURTOSIS) != 0) {
 			/* RGB: the sums of the unrounded value with the mean of the histogram, as ImageJ */
 			double q2 = bits == 24 ? st.rgb2 : st.sum2, q3 = bits == 24 ? st.rgb3 : st.sum3, q4 = bits == 24 ? st.rgb4 : st.sum4;
+			/* The central moments do not depend on the shift: the mean of v - shift with the sums of v - shift */
+			if(bits != 24)
+				mean = meanShifted;
 			double mean2 = mean * mean, var0 = q2 / n - mean2, sd0 = Math.sqrt(var0);
 			double skew = ((q3 - 3.0 * mean * q2) / n + 2.0 * mean * mean2) / (var0 * sd0);
 			double kurt = (((q4 - 4.0 * mean * q3 + 6.0 * mean2 * q2) / n - 3.0 * mean2 * mean2) / (var0 * var0)) - 3.0;
@@ -453,7 +474,7 @@ public class Pyramid_Measure implements PlugIn {
 				break;
 			}
 		}
-		if(bits == 32) {
+		if(bits == 32 || bits == 64) {
 			double binWidth = (st.histMax - st.histMin) / 65536.0;
 			return new double[]{st.histMin + (mode + 0.5) * binWidth, st.histMin + (median + 0.5) * binWidth};
 		}

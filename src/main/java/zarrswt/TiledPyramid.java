@@ -29,7 +29,7 @@ public interface TiledPyramid extends AutoCloseable {
 
 	int getTileHeight(int level);
 
-	/** 8, 16, 32 (float) or 24 (RGB: the tiles have int[] pixels). */
+	/** 8, 16, 32 (float), 64 (double: the tiles have double[] pixels) or 24 (RGB: the tiles have int[] pixels). */
 	int getBitDepth();
 
 	/** The number of z planes of a level (pyramids reduced in z have fewer at the coarser levels). */
@@ -38,6 +38,10 @@ public interface TiledPyramid extends AutoCloseable {
 		return 1;
 	}
 
+	/** The number of z planes stored together (a chunk along z, 1 for planes). */
+	default int getTileDepth(int level) {
+		return 1;
+	}
 	/**
 	 * Level-0 pixels per pixel of a level along x and y, if exact (e.g. levels that take every
 	 * 2^k-th pixel); null: the ratio of the widths and heights (the default).

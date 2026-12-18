@@ -30,7 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * The bytes of a FITS file: a local file or an http(s) URL (HTTP range requests; several
+ * The bytes of a FITS or TIFF file: a local file or an http(s) URL (HTTP range requests; several
  * ranges in one request if the server supports multipart/byteranges).
  */
 public abstract class FitsSource implements AutoCloseable {
@@ -136,7 +136,7 @@ public abstract class FitsSource implements AutoCloseable {
 		private final HttpClient client;
 		private final long length;
 		private final ExecutorService pool = Executors.newFixedThreadPool(THREADS, r -> {
-			Thread t = new Thread(r, "FITS http");
+			Thread t = new Thread(r, "SWTImageJ http");
 			t.setDaemon(true);
 			return t;
 		});
@@ -161,7 +161,7 @@ public abstract class FitsSource implements AutoCloseable {
 
 		private HttpRequest.Builder request() {
 
-			return HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(5)).header("User-Agent", "SWTImageJ-FITS");
+			return HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(5)).header("User-Agent", "SWTImageJ");
 		}
 
 		@Override

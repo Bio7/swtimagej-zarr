@@ -12,7 +12,6 @@
  *******************************************************************************/
 package tiffswt;
 
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,7 +45,18 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 		String macro = ij.Macro.getOptions();
 		if(path == null && macro != null)
 			path = ij.Macro.getValue(macro, "open", null);
-		if(path == null) {
+		if(path == null && "url".equals(arg)) {
+			GenericDialog gd = new GenericDialog("TIFF from URL");
+			gd.addStringField("URL:", Prefs.get(PREF + "url", "https://"), 50);
+			gd.addMessage("A TIFF, BigTIFF, OME-TIFF or slide on an http(s) server with range requests:\nonly the tiles (or strips) needed are read.");
+			gd.showDialog();
+			if(gd.wasCanceled())
+				return;
+			path = gd.getNextString().trim();
+			if(path.isEmpty() || path.equals("https://"))
+				return;
+			Prefs.set(PREF + "url", path);
+		} else if(path == null || "url".equals(path)) {
 			OpenDialog od = new OpenDialog("Open Slide or Tiled TIFF");
 			path = od.getPath();
 		}
@@ -54,7 +64,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 			return;
 		TiffPyramid tiff;
 		try {
-			tiff = TiffPyramid.open(Paths.get(path));
+			tiff = TiffPyramid.open(path);
 		} catch(Throwable e) {
 			IJ.error("Slide or Tiled TIFF", "Can't open\n" + path + "\n \n" + e.getMessage());
 			return;
@@ -65,17 +75,23 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 			String l = ij.Macro.getValue(macro, "level", "auto");
 			level = "auto".equals(l) ? PyramidView.suggestOverview(tiff, 16) : (int)ij.util.Tools.parseDouble(l, 0);
 			pyramid = macro.contains("pyramid");
+			tiff.set64Bit(macro.contains("64-bit"));
 		} else {
 			List<String> labels = new ArrayList<>(tiff.describeLevels().values());
 			boolean pyramidPref = Prefs.get(PREF + "pyramid", true) && labels.size() > 1;
 			int suggested = pyramidPref ? PyramidView.suggestOverview(tiff, 16) : 0;
 			GenericDialog gd = new GenericDialog("Slide or Tiled TIFF");
 			TiffPyramid.Ifd f = tiff.getIfd(0);
-			gd.addMessage(tiff.getPath().getFileName() + "\n" + (tiff.isBigTiff() ? "BigTIFF" : "TIFF") + ", " + f + "\n" + labels.size()
-					+ (labels.size() == 1 ? " resolution level" : " resolution levels"));
+			gd.addMessage(tiff.getName() + "\n" + (tiff.isBigTiff() ? "BigTIFF" : "TIFF") + ", " + f + "\n" + labels.size()
+					+ (labels.size() == 1 ? " resolution level" : " resolution levels")
+					+ (tiff.getComputedLevels() != null ? " (computed from level 0: no stored levels)" : ""));
+			if(tiff.getComputedLevels() != null && tiff.isRemote())
+				gd.addMessage("The computed levels read the whole file once (" + String.format(java.util.Locale.ROOT, "%.1f GB", tiff.getFileLength() / 1e9) + ").");
 			gd.addChoice("Level:", labels.toArray(new String[0]), labels.get(suggested));
 			if(labels.size() > 1)
 				gd.addCheckbox("Pyramid view (finer levels when zoomed in)", pyramidPref);
+			if(tiff.has64BitData())
+				gd.addCheckbox(zarrswt.Zarr_Reader.BITS64_LABEL, Prefs.get(PREF + "64bit", false));
 			gd.addMessage("Level 0 is the full resolution. The pyramid view shows the detail\nof the finer levels when zoomed in (the image is the chosen level).");
 			gd.showDialog();
 			if(gd.wasCanceled()) {
@@ -84,12 +100,18 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 			}
 			level = gd.getNextChoiceIndex();
 			pyramid = labels.size() > 1 && gd.getNextBoolean();
+			boolean bits64 = false;
+			if(tiff.has64BitData()) {
+				bits64 = gd.getNextBoolean();
+				Prefs.set(PREF + "64bit", bits64);
+			}
+			tiff.set64Bit(bits64);
 			if(labels.size() > 1)
 				Prefs.set(PREF + "pyramid", pyramid);
 			if(ij.plugin.frame.Recorder.record) {
 				ij.plugin.frame.Recorder.setCommand(null);
 				ij.plugin.frame.Recorder.recordString("call(\"tiffswt.Tiff_Pyramid_Reader.open\", \"" + path.replace("\\", "/") + "\", \"" + level + "\", \""
-						+ pyramid + "\");\n");
+						+ pyramid + "\"" + (bits64 ? ", \"64-bit\"" : "") + ");\n");
 			}
 		}
 		try {
@@ -109,7 +131,8 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 	public static ImagePlus openImage(String path) {
 
 		try {
-			TiffPyramid tiff = TiffPyramid.open(Paths.get(path));
+			TiffPyramid tiff = TiffPyramid.open(path);
+			tiff.set64Bit(Prefs.get(PREF + "64bit", false)); // as last chosen in the dialog
 			ImagePlus imp = open(tiff, PyramidView.suggestOverview(tiff, 16), true);
 			if(imp == null)
 				tiff.close();
@@ -123,8 +146,18 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 	/** For macros: opens and shows a level (a number or "auto"), pyramid "true" or "false". Returns the title or an error. */
 	public static String open(String path, String level, String pyramid) {
 
+		return open(path, level, pyramid, "");
+	}
+
+	/**
+	 * For macros: as open(path, level, pyramid); bits64 "64-bit" (or "true"): 64-bit float and
+	 * 32/64-bit integer samples as exact 64-bit (double) pixels instead of 32-bit float.
+	 */
+	public static String open(String path, String level, String pyramid, String bits64) {
+
 		try {
-			TiffPyramid tiff = TiffPyramid.open(Paths.get(path));
+			TiffPyramid tiff = TiffPyramid.open(path);
+			tiff.set64Bit("64-bit".equalsIgnoreCase(bits64) || "true".equalsIgnoreCase(bits64));
 			int l = "auto".equals(level) ? PyramidView.suggestOverview(tiff, 16)
 					: Math.max(0, Math.min(tiff.getLevelCount() - 1, (int)ij.util.Tools.parseDouble(level, 0)));
 			ImagePlus imp = open(tiff, l, Boolean.parseBoolean(pyramid));
@@ -154,7 +187,7 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 		ImageProcessor ip = PyramidView.readLevel(tiff, level, 0, 0, 0);
 		IJ.showStatus("Level " + level + " read in " + (System.currentTimeMillis() - t0) + " ms");
 		boolean pyr = pyramid && level > 0;
-		String title = tiff.getPath().getFileName().toString() + (pyr ? " (pyramid)" : tiff.getLevelCount() > 1 ? " (level " + level + ")" : "");
+		String title = tiff.getName() + (pyr ? " (pyramid)" : tiff.getLevelCount() > 1 ? " (level " + level + ")" : "");
 		ImagePlus imp = new ImagePlus(title, ip);
 		Calibration cal = imp.getCalibration();
 		if(tiff.isSigned16())
@@ -168,13 +201,15 @@ public class Tiff_Pyramid_Reader implements PlugIn {
 		}
 		if(tiff.getBitDepth() != 24)
 			imp.resetDisplayRange();
-		StringBuilder info = new StringBuilder("Tiled TIFF: " + tiff.getPath() + "\n" + (tiff.isBigTiff() ? "BigTIFF" : "TIFF") + "\nOpened level: " + level + "\n");
+		StringBuilder info = new StringBuilder("Tiled TIFF: " + tiff.getLocation() + "\n" + (tiff.isBigTiff() ? "BigTIFF" : "TIFF") + "\nOpened level: " + level + "\n");
 		for(int i = 0; i < tiff.getLevelCount(); i++)
-			info.append("Level ").append(i).append(": ").append(tiff.getIfd(i)).append('\n');
+			info.append("Level ").append(i).append(": ")
+					.append(tiff.isComputed(i) ? tiff.getWidth(i) + " x " + tiff.getHeight(i) + ", computed from level 0 (means of " + (1 << i) + " x " + (1 << i) + " pixels)" : tiff.getIfd(i).toString())
+					.append('\n');
 		imp.setProperty("Info", info.toString());
 		PyramidView view = null;
 		if(pyr) {
-			view = new PyramidView(tiff, level, imp);
+			view = PyramidView.create(tiff, level, imp);
 			imp.setViewportProvider(view);
 		}
 		PyramidView v = view;

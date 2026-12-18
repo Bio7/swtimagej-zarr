@@ -13,9 +13,8 @@
 package tiffswt;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
+import fitsswt.FitsSource;
 
 /**
  * Hamamatsu NDPI: a level is a single JPEG (the full resolution often larger than a JPEG decoder
@@ -52,7 +51,7 @@ final class Ndpi {
 	}
 
 	/** Prepares the virtual tiles of a NDPI level (otherwise it stays a strip). */
-	static void setup(FileChannel ch, ByteOrder order, TiffPyramid.Ifd f) {
+	static void setup(FitsSource ch, ByteOrder order, TiffPyramid.Ifd f) {
 
 		try {
 			long[] starts = f.mcuStarts.clone();
@@ -62,11 +61,9 @@ final class Ndpi {
 			int headerLength = (int)starts[0];
 			if(headerLength < 4 || headerLength > (1 << 20))
 				return;
-			ByteBuffer bb = ByteBuffer.allocate(headerLength);
-			while(bb.hasRemaining())
-				if(ch.read(bb, f.offsets[0] + bb.position()) < 0)
-					return;
-			byte[] h = bb.array();
+			if(f.offsets[0] + headerLength > ch.length())
+				return;
+			byte[] h = ch.read(f.offsets[0], headerLength);
 			int pos = 2, sof = -1, ri = 0, maxH = 1, maxV = 1, imgW = 0, imgH = 0;
 			boolean sos = false;
 			while(pos + 4 <= h.length) {

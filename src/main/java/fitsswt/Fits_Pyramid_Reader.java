@@ -68,6 +68,7 @@ public class Fits_Pyramid_Reader implements PlugIn {
 			String l = ij.Macro.getValue(macro, "level", "auto");
 			level = "auto".equals(l) ? suggested(fits) : (int)ij.util.Tools.parseDouble(l, 0);
 			pyramid = macro.contains("pyramid");
+			fits.set64Bit(macro.contains("64-bit"));
 		} else {
 			String[] labels = new String[fits.getLevelCount()];
 			for(int i = 0; i < labels.length; i++)
@@ -78,6 +79,8 @@ public class Fits_Pyramid_Reader implements PlugIn {
 					+ (fits.getSource().isRemote() ? "\nRemote: a coarse level reads less (every n-th row)." : ""));
 			gd.addChoice("Level:", labels, labels[suggested(fits)]);
 			gd.addCheckbox("Pyramid view (finer levels when zoomed in)", Prefs.get(PREF + "pyramid", true));
+			if(fits.has64BitData())
+				gd.addCheckbox(zarrswt.Zarr_Reader.BITS64_LABEL, Prefs.get(PREF + "64bit", false));
 			gd.showDialog();
 			if(gd.wasCanceled()) {
 				fits.close();
@@ -86,9 +89,16 @@ public class Fits_Pyramid_Reader implements PlugIn {
 			level = gd.getNextChoiceIndex();
 			pyramid = gd.getNextBoolean();
 			Prefs.set(PREF + "pyramid", pyramid);
+			boolean bits64 = false;
+			if(fits.has64BitData()) {
+				bits64 = gd.getNextBoolean();
+				Prefs.set(PREF + "64bit", bits64);
+			}
+			fits.set64Bit(bits64);
 			if(ij.plugin.frame.Recorder.record) {
 				ij.plugin.frame.Recorder.setCommand(null);
-				ij.plugin.frame.Recorder.recordString("call(\"fitsswt.Fits_Pyramid_Reader.open\", \"" + location.replace("\\", "/") + "\", \"" + level + "\", \"" + pyramid + "\");\n");
+				ij.plugin.frame.Recorder.recordString("call(\"fitsswt.Fits_Pyramid_Reader.open\", \"" + location.replace("\\", "/") + "\", \"" + level + "\", \"" + pyramid + "\""
+						+ (bits64 ? ", \"64-bit\"" : "") + ");\n");
 			}
 		}
 		try {
@@ -119,8 +129,18 @@ public class Fits_Pyramid_Reader implements PlugIn {
 	/** For macros: opens and shows a level (a number or "auto"), pyramid "true" or "false". Returns the title or an error. */
 	public static String open(String location, String level, String pyramid) {
 
+		return open(location, level, pyramid, "");
+	}
+
+	/**
+	 * For macros: as open(location, level, pyramid); bits64 "64-bit" (or "true"): BITPIX -64,
+	 * 32 and 64 as exact 64-bit (double) pixels instead of 32-bit float.
+	 */
+	public static String open(String location, String level, String pyramid, String bits64) {
+
 		try {
 			FitsPyramid fits = FitsPyramid.open(location);
+			fits.set64Bit("64-bit".equalsIgnoreCase(bits64) || "true".equalsIgnoreCase(bits64));
 			int l = "auto".equals(level) ? suggested(fits) : Math.max(0, Math.min(fits.getLevelCount() - 1, (int)ij.util.Tools.parseDouble(level, 0)));
 			ImagePlus imp = open(fits, l, Boolean.parseBoolean(pyramid));
 			if(imp == null) {
@@ -162,9 +182,9 @@ public class Fits_Pyramid_Reader implements PlugIn {
 			cal.setUnit("arcsec");
 		}
 		String bunit = fits.getKey("BUNIT");
-		if(bunit != null && !bunit.isEmpty() && fits.getBitDepth() == 32)
+		if(bunit != null && !bunit.isEmpty() && fits.getBitDepth() >= 32)
 			cal.setValueUnit(bunit);
-		if(fits.getBitDepth() == 32)
+		if(fits.getBitDepth() >= 32)
 			robustDisplayRange(imp);
 		else
 			imp.resetDisplayRange();
@@ -172,7 +192,7 @@ public class Fits_Pyramid_Reader implements PlugIn {
 				+ ". row and column)\n\n" + fits.getHeader());
 		PyramidView view = null;
 		if(pyr) {
-			view = new PyramidView(fits, level, imp);
+			view = PyramidView.create(fits, level, imp);
 			imp.setViewportProvider(view);
 		}
 		PyramidView v = view;
@@ -208,13 +228,16 @@ public class Fits_Pyramid_Reader implements PlugIn {
 	 */
 	private static void robustDisplayRange(ImagePlus imp) {
 
-		float[] px = (float[])imp.getProcessor().getPixels();
-		int step = Math.max(1, px.length / 2_000_000);
-		float[] s = new float[px.length / step + 1];
+		Object pixels = imp.getProcessor().getPixels();
+		int length = java.lang.reflect.Array.getLength(pixels);
+		int step = Math.max(1, length / 2_000_000);
+		double[] s = new double[length / step + 1];
 		int n = 0;
-		for(int i = 0; i < px.length; i += step)
-			if(Float.isFinite(px[i]))
-				s[n++] = px[i];
+		for(int i = 0; i < length; i += step) {
+			double v = pixels instanceof double[] d ? d[i] : ((float[])pixels)[i];
+			if(Double.isFinite(v))
+				s[n++] = v;
+		}
 		if(n < 2) {
 			imp.resetDisplayRange();
 			return;

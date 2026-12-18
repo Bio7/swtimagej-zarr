@@ -239,6 +239,42 @@ final class TiffCodecs {
 		}
 	}
 
+	/* Horizontal predictor (2) on 64-bit integer samples */
+	static void unpredict64(long[] s, int width, int rows, int spp) {
+
+		int rowLen = width * spp;
+		for(int y = 0; y < rows; y++) {
+			int r = y * rowLen;
+			if(r + rowLen > s.length)
+				break;
+			for(int i = spp; i < rowLen; i++)
+				s[r + i] += s[r + i - spp];
+		}
+	}
+
+	/* Floating point predictor (3) on 64-bit samples (8 byte planes, see unpredictFloat()) */
+	static double[] unpredictDouble(byte[] b, int width, int rows, int spp) {
+
+		int n = width * spp, rowBytes = n * 8;
+		double[] out = new double[n * rows];
+		byte[] row = new byte[rowBytes];
+		for(int y = 0; y < rows; y++) {
+			int r = y * rowBytes;
+			if(r + rowBytes > b.length)
+				break;
+			System.arraycopy(b, r, row, 0, rowBytes);
+			for(int i = spp; i < rowBytes; i++)
+				row[i] += row[i - spp];
+			for(int k = 0; k < n; k++) {
+				long bits = 0;
+				for(int j = 0; j < 8; j++)
+					bits = bits << 8 | (row[j * n + k] & 255);
+				out[y * n + k] = Double.longBitsToDouble(bits);
+			}
+		}
+		return out;
+	}
+
 	/*
 	 * Floating point predictor (3): the bytes of a row are differenced (samples per pixel apart)
 	 * and stored as byte planes (most significant first). Returns the floats.

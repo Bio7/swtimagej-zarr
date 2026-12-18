@@ -29,6 +29,8 @@ final class PyramidPixels {
 				return new short[n];
 			case 24:
 				return new int[n];
+			case 64:
+				return new double[n];
 			default:
 				return new float[n];
 		}
