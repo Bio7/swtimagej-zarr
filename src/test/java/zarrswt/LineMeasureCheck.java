@@ -96,6 +96,14 @@ public class LineMeasureCheck {
 						if(rel > 1e-5)
 							diffs.append(String.format(" %s %.6g/%.6g", c, x, y));
 					}
+					/* The length in pixels of the level */
+					wimp.setCalibration(null);
+					lroi.setImage(wimp);
+					double lp = lroi.getLength(), pp = pr.getValue("Length (px)", 0);
+					wimp.setCalibration(cal);
+					max = Math.max(max, Math.abs(lp - pp) / lp);
+					if(Math.abs(lp - pp) / lp > 1e-5)
+						diffs.append(String.format(" Length (px) %.6g/%.6g", pp, lp));
 					/* ImageJ's area of a wide line is not centred on the pixel centres and has other ends: compared loosely */
 					if(width == 1)
 						worst = Math.max(worst, max);

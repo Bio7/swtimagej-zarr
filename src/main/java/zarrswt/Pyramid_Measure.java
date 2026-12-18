@@ -480,6 +480,14 @@ public class Pyramid_Measure implements PlugIn {
 		new Analyzer(dummy, m & ~(Measurements.LABELS | Measurements.STACK_POSITION), rt).saveResults(stats, line);
 		if((m & Measurements.LABELS) != 0)
 			rt.setLabel(label(src.imp, roi), rt.size() - 1);
+		/* The calibrated length is the same at all levels: also the length in pixels of the level */
+		Calibration pixels = new Calibration();
+		pixels.pixelWidth = src.scale[0];
+		pixels.pixelHeight = src.scale[1];
+		ImagePlus uncalibrated = new ImagePlus("", new ByteProcessor(1, 1));
+		uncalibrated.setCalibration(pixels);
+		line.setImage(uncalibrated);
+		rt.addValue("Length (px)", line.getLength());
 		rt.addValue("Level", src.level);
 	}
 

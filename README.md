@@ -360,6 +360,8 @@ the whole image at a finer level, block by block.
   line are read. The values equal ImageJ's Measure on the whole level for lines of width 1; a wide
   line covers exactly its length x width, which differs slightly from ImageJ's area at the ends and
   edges (tested with `LineMeasureCheck`). Point and angle selections are not measured.
+- `Length` is in the unit of the image (e.g. µm), so it is the same at all levels; `Length (px)` is
+  the length in pixels of the measured level.
 - The blocks are measured in parallel on all cores: 32768 x 32768 pixels (8-bit, zstd) in 0.6 s
   (4.5 s before, 10 cores), a slide of 46000 x 32914 pixels (RGB, JPEG) in 5.5 s (17 s before).
   Esc cancels.
