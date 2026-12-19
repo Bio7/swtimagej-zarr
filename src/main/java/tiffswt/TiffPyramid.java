@@ -260,6 +260,7 @@ public final class TiffPyramid implements TiledPyramid {
 				if(unique.isEmpty() || unique.get(unique.size() - 1).width > f.width)
 					unique.add(f);
 			check(unique.get(0));
+			checkLargeStrip(unique.get(0), fileName);
 			philipsSizes(unique);
 			return new TiffPyramid(path, ch, big, order, unique);
 		} catch(IOException | RuntimeException e) {
@@ -328,6 +329,54 @@ public final class TiffPyramid implements TiledPyramid {
 			throw new IOException("JPEG with 64 bits per sample is not supported");
 		if(f.offsets == null || f.counts == null)
 			throw new IOException("No tile or strip offsets");
+	}
+
+	/* Decoded strips with more bytes are decoded one at a time, and the last one is kept while there is memory */
+	private static final long LARGE_DECODED = 256L << 20;
+
+	/* The bytes of the pixels of a tile or strip in ImageJ form */
+	private static long pixelBytes(Ifd f) {
+
+		int bits = bitDepth(f);
+		return (long)f.tileWidth * f.tileHeight * (bits == 24 ? 4 : bits / 8);
+	}
+
+	/*
+	 * A large compressed strip (e.g. the whole image as one strip) can only be decoded as a whole: a clear
+	 * message if it is too large for an array or for the memory, instead of an error when zooming in
+	 */
+	private static void checkLargeStrip(Ifd f, String fileName) throws IOException {
+
+		if(f.tiled || f.ndpi != null || f.compression == 1 || pixelBytes(f) <= LARGE_DECODED)
+			return;
+		long raw = (long)f.tileWidth * f.tileHeight * f.spp * (f.bps / 8), pixels = pixelBytes(f), stored = 0;
+		for(long c : f.counts)
+			stored = Math.max(stored, c);
+		/* The compressed and the decoded bytes, the pixels, the tiles cut from them, the computed levels, the tile cache; 15 % reserve (the heap is fragmented by such arrays) */
+		long need = stored + raw + pixels + Math.min(pixels, 13L * StripTiles.TILE * pixels / f.tileWidth) + Math.min(pixels / 3, 700L << 20) + (256L << 20);
+		need += need * 15 / 100;
+		boolean tooLarge = raw > Integer.MAX_VALUE - 64 || stored > Integer.MAX_VALUE - 64;
+		if(!tooLarge) {
+			if(need <= freeMemory())
+				return;
+			System.gc(); // the memory used may be garbage
+			if(need <= freeMemory())
+				return;
+		}
+		String gb = "%.1f GB";
+		throw new IOException("The image (" + f.width + " x " + f.height + ") is stored in " + (f.offsets.length == 1 ? "one large compressed strip" : "large compressed strips of " + f.tileHeight + " rows")
+				+ " (" + TiffCodecs.name(f.compression) + "),\nwhich can only be decoded as a whole. "
+				+ (tooLarge ? "It is too large for this (" + String.format(java.util.Locale.ROOT, gb, Math.max(raw, stored) / 1e9) + ", at most 2.1 GB)."
+						: "This needs about " + String.format(java.util.Locale.ROOT, gb, need / 1e9) + " of memory, " + String.format(java.util.Locale.ROOT, gb, Math.max(0, freeMemory()) / 1e9)
+								+ " are free.")
+				+ "\n \nSave the image with tiles instead, e.g. with tiffcp (libtiff):\ntiffcp -m 0 -t -w 512 -l 512 -c lzw \"" + fileName + "\" tiled.tif"
+				+ (tooLarge ? "" : "\nor give ImageJ more memory."));
+	}
+
+	private static long freeMemory() {
+
+		Runtime rt = Runtime.getRuntime();
+		return rt.maxMemory() - rt.totalMemory() + rt.freeMemory();
 	}
 
 	private static int bitDepth(Ifd f) {
@@ -796,8 +845,30 @@ public final class TiffPyramid implements TiledPyramid {
 		return tile != null ? tile : readUncached(base, 0, tileX, tileY);
 	}
 
-	/* Reads and decodes a stored tile or strip */
+	/* The last large strip decoded (freed if the memory is needed) */
+	private java.lang.ref.SoftReference<Tile> lastLarge;
+	private String lastLargeKey;
+	private final Object largeLock = new Object();
+
+	/* Reads and decodes a stored tile or strip; a large compressed strip is decoded once for all that need it */
 	private Tile readUncached(Ifd f, int level, int tileX, int tileY) throws IOException {
+
+		if(f.tiled || f.compression == 1 || pixelBytes(f) <= LARGE_DECODED)
+			return readStored(f, level, tileX, tileY);
+		synchronized(largeLock) {
+			String key = level + "/" + tileY + "/" + bitDepth;
+			Tile t = key.equals(lastLargeKey) && lastLarge != null ? lastLarge.get() : null;
+			if(t == null) {
+				lastLarge = null;
+				t = readStored(f, level, tileX, tileY);
+				lastLarge = new java.lang.ref.SoftReference<>(t);
+				lastLargeKey = key;
+			}
+			return t;
+		}
+	}
+
+	private Tile readStored(Ifd f, int level, int tileX, int tileY) throws IOException {
 
 		int index = f.tiled ? tileY * f.tilesAcross() + tileX : tileY;
 		if(index >= f.offsets.length)

@@ -151,7 +151,8 @@ channel).
   128 MB): zooming in further does not decode the strips again. Tested with `StripZoomCheck`.
 - Large uncompressed strips (often the whole image is one strip) are divided into strips of up to
   64 rows, which are read directly. Large compressed strips can only be decoded as a whole: an
-  image in one compressed strip needs the memory for all its pixels.
+  image in one compressed strip needs the memory for all its pixels. If that is too much, a message
+  says so when the file is opened, with the memory needed and how to save the image with tiles.
 - Every pixel of every level was checked against the means of level 0.
 
 **From a URL:** File > Import > Slide or Large TIFF (local or URL)... also reads a TIFF, BigTIFF, OME-TIFF or slide
