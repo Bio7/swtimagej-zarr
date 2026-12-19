@@ -57,6 +57,23 @@ public interface TiledPyramid extends AutoCloseable {
 	/** Reads a tile (or takes it from the cache). Tiles at the right and bottom edges may be smaller or padded. */
 	Tile readTile(int level, int t, int c, int z, int tileX, int tileY) throws Exception;
 
+	/**
+	 * True if reading a tile also loads the tiles beside it (images in strips: a strip is decoded in
+	 * its whole width). The view then requests only one tile of each row.
+	 */
+	default boolean isReadInRows(int level) {
+
+		return false;
+	}
+
+	/**
+	 * The region shown now, in pixels of level 0 (a hint: images in strips keep the full resolution
+	 * of this region when they decode it for a coarser level).
+	 */
+	default void setView(int x, int y, int w, int h) {
+
+	}
+
 	/** Frees the cached tiles (they are read again when needed). */
 	void clearCache();
 

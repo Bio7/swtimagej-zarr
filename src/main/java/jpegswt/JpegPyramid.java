@@ -50,6 +50,19 @@ public final class JpegPyramid implements TiledPyramid {
 		this.rowsPerStrip = mcuRowsPerStrip * mcuH;
 		this.computed = new ComputedLevels(this, width, rowsPerStrip, (tx, ty) -> decodeStrip(ty));
 		this.tiles = new StripTiles(width, height, rowsPerStrip, jpeg.getComponents() == 1 ? 1 : 4, 256L << 20, s -> decodeStrip(s).pixels);
+		this.computed.setLevel0(() -> tiles);
+	}
+
+	@Override
+	public boolean isReadInRows(int level) {
+
+		return level == 0 || computed.isReadInRows(level);
+	}
+
+	@Override
+	public void setView(int x, int y, int w, int h) {
+
+		computed.setView(x, y, w, h);
 	}
 
 	/**

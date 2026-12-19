@@ -261,6 +261,8 @@ public class PyramidView implements ViewportProvider {
 		lastLevel = level;
 		if(level == overview)
 			return null; // the image itself
+		double fx = PyramidTools.ratio(pyramid, 0, overview, true), fy = PyramidTools.ratio(pyramid, 0, overview, false);
+		pyramid.setView((int)(x * fx), (int)(y * fy), (int)Math.ceil(w * fx), (int)Math.ceil(h * fy));
 		ImageProcessor vp = createProcessor(pyramid.getBitDepth(), vw, vh);
 		boolean[] missing = new boolean[vw * vh];
 		java.util.Arrays.fill(missing, true);
@@ -319,6 +321,17 @@ public class PyramidView implements ViewportProvider {
 					if(tiles[(ty - ty0) * ntx + (tx - tx0)] == null)
 						wanted.add(new int[]{tx, ty});
 			wanted.sort((a, b) -> Double.compare(Math.hypot(b[0] - cx, b[1] - cy), Math.hypot(a[0] - cx, a[1] - cy)));
+			if(pyramid.isReadInRows(l)) {
+				/*
+				 * Only one tile of each row (the nearest to the centre): the tiles beside it are loaded with it,
+				 * and the loader threads read different strips instead of waiting for the same one. Tiles still
+				 * missing then (a very wide view) are requested when the loaded ones are drawn.
+				 */
+				java.util.Map<Integer, int[]> rows = new java.util.LinkedHashMap<>();
+				for(int[] tt : wanted)
+					rows.put(tt[1], tt); // the last one: the nearest
+				wanted = new ArrayList<>(rows.values());
+			}
 			for(int[] tt : wanted)
 				requestTile(l, t, c, z, tt[0], tt[1]);
 		}

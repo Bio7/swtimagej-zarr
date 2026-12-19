@@ -145,8 +145,63 @@ public final class StripTiles {
 		}
 	}
 
+	/* Tiles that are put together from the strips of their band (see offer()) */
+	private static final class Partial {
+
+		final Object pixels;
+		/* The rows copied (a strip may come twice: one at the border of two bands of a computed level) */
+		final java.util.BitSet rows = new java.util.BitSet();
+
+		Partial(Object pixels) {
+
+			this.pixels = pixels;
+		}
+	}
+
+	private static final int MAX_PARTIAL = 512;
+	private final ConcurrentHashMap<Long, Partial> partial = new ConcurrentHashMap<>();
+
+	/**
+	 * A strip (the whole width of the image) that was decoded for a computed level: its tiles in the
+	 * region (pixels of the image) are kept, so that zooming in does not decode it again.
+	 */
+	public void offer(Tile strip, java.awt.Rectangle region) {
+
+		/* Tiles whose other strips were not decoded: forgotten now and then */
+		if(partial.size() > MAX_PARTIAL)
+			partial.clear();
+		int tw = getTileWidth();
+		int x0 = Math.max(0, region.x) / tw, x1 = (Math.min(width, region.x + region.width) - 1) / tw;
+		int y1 = Math.min(height, strip.y + strip.height);
+		for(int y = strip.y; y < y1;) {
+			int r = y / bandHeight, top = r * bandHeight, bottom = Math.min(height, top + bandHeight), end = Math.min(y1, bottom);
+			if(top < region.y + region.height && bottom > region.y)
+				for(int c = x0; c <= x1; c++) {
+					if(getCached(c, r) != null)
+						continue;
+					int x = c * tw, w = Math.min(tw, width - x);
+					long k = key(c, r);
+					Partial p = partial.computeIfAbsent(k,
+							n -> new Partial(java.lang.reflect.Array.newInstance(strip.pixels.getClass().getComponentType(), w * (bottom - top))));
+					for(int yy = y; yy < end; yy++)
+						System.arraycopy(strip.pixels, (yy - strip.y) * strip.width + x, p.pixels, (yy - top) * w, w);
+					boolean complete;
+					synchronized(p) {
+						p.rows.set(y - top, end - top);
+						complete = p.rows.cardinality() == bottom - top;
+					}
+					if(complete) {
+						partial.remove(k);
+						put(c, r, new Tile(x, top, w, bottom - top, p.pixels), false);
+					}
+				}
+			y = end;
+		}
+	}
+
 	public void clear() {
 
+		partial.clear();
 		synchronized(cache) {
 			cache.clear();
 			bytes = 0;

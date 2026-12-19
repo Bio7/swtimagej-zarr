@@ -12,6 +12,7 @@
  *******************************************************************************/
 package zarrswt;
 
+import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -21,7 +22,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.IntStream;
 
 import ij.IJ;
 
@@ -48,8 +48,10 @@ public final class ComputedLevels {
 
 	/** The tile size of the computed levels. */
 	public static final int TILE = 512;
-	/** The memory of the levels kept in memory (at most; less if the free memory is smaller; settable for tests). */
+	/** The memory of the finest level kept in memory (at most; less if the free memory is smaller; settable for tests). */
 	public static volatile long memoryLevelsBytes = 256L << 20;
+	/** The same if this is at most 1/8 of the free memory: a finer level can be shown without decoding. */
+	public static volatile long largeMemoryLevelsBytes = 512L << 20;
 	/* The sums of the rows being reduced and the decoded level-0 tiles of one batch */
 	private static final long ACC_BUDGET = 96L << 20, DECODE_BUDGET = 768L << 20;
 	private static final long CACHE_BYTES = 256L << 20;
@@ -65,16 +67,11 @@ public final class ComputedLevels {
 	private final LinkedHashMap<Long, Tile> cache = new LinkedHashMap<>(256, 0.75f, true);
 	private long cachedBytes;
 	private final ConcurrentHashMap<Long, FutureTask<Void>> bands = new ConcurrentHashMap<>();
-	/*
-	 * The threads of the passes: not the common pool, whose threads may wait for a pass (e.g.
-	 * the tiles of a level read in parallel, all waiting for the levels in memory)
-	 */
-	private static final java.util.concurrent.ForkJoinPool POOL = new java.util.concurrent.ForkJoinPool(Runtime.getRuntime().availableProcessors(), p -> {
-		java.util.concurrent.ForkJoinWorkerThread t = java.util.concurrent.ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(p);
-		t.setDaemon(true);
-		t.setName("Computed levels " + t.getPoolIndex());
-		return t;
-	}, null, false);
+	/* Images in strips: the tiles of level 0, which keep the region shown (see setView()) */
+	private java.util.function.Supplier<StripTiles> level0;
+	private volatile Rectangle view;
+	/* The pixels of level 0 kept for a region (bytes, at most) */
+	private static final long VIEW_BYTES = 128L << 20;
 
 	/**
 	 * @param base     the image (its level 0: size, bit depth)
@@ -94,6 +91,24 @@ public final class ComputedLevels {
 		while(Math.max(ceilDiv(w0, 1 << (l - 1)), ceilDiv(h0, 1 << (l - 1))) > TILE && l < 30)
 			l++;
 		this.levels = l;
+	}
+
+	/** Images in strips: the tiles of level 0 that keep the region shown when it is decoded for a finer level. */
+	public void setLevel0(java.util.function.Supplier<StripTiles> tiles) {
+
+		level0 = tiles;
+	}
+
+	/** The region shown, in pixels of level 0 (see TiledPyramid.setView()). */
+	public void setView(int x, int y, int w, int h) {
+
+		view = new Rectangle(x, y, w, h).intersection(new Rectangle(0, 0, w0, h0));
+	}
+
+	/** True for the levels computed in bands of the whole width (images in strips, not the levels in memory). */
+	public boolean isReadInRows(int level) {
+
+		return srcTileW >= w0 && level < getMemoryLevel();
 	}
 
 	/** The number of levels, level 0 included. */
@@ -120,7 +135,7 @@ public final class ComputedLevels {
 			int bpp = bytesPerPixel(base.getBitDepth());
 			Runtime rt = Runtime.getRuntime();
 			long free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory());
-			long budget = Math.min(memoryLevelsBytes, free / 4);
+			long budget = Math.max(Math.min(memoryLevelsBytes, free / 4), Math.min(largeMemoryLevelsBytes, free / 8));
 			m = levels - 1;
 			for(int k = 1; k < levels; k++)
 				if((long)getWidth(k) * getHeight(k) * bpp <= budget) {
@@ -177,28 +192,63 @@ public final class ComputedLevels {
 			throw new IllegalArgumentException("No tile " + tileX + ", " + tileY + " in level " + level);
 		if(level >= getMemoryLevel())
 			return cut(computeMemoryLevels(), level, tileX, tileY);
-		/* A band of the finer levels: all tiles of the row for images in strips, else the tile */
+		/*
+		 * A band of the finer levels: for images in strips all tiles of the row, in the view those
+		 * shown and a view width on both sides; else the tile
+		 */
 		boolean strips = srcTileW >= w0;
 		long bandKey = key(level, strips ? -1 : tileX, tileY);
-		FutureTask<Void> task = new FutureTask<>(() -> {
-			computeBand(level, strips ? -1 : tileX, tileY);
-			return null;
-		});
-		FutureTask<Void> running = bands.putIfAbsent(bandKey, task);
-		try {
+		/* A second try if the band was computed at the same time for another part of the row */
+		for(int i = 0; i < 2; i++) {
+			FutureTask<Void> task = new FutureTask<>(() -> {
+				int[] columns = strips ? columns(level, tileX, tileY) : new int[]{tileX, tileX};
+				computeBand(level, columns[0], columns[1], tileY);
+				return null;
+			});
+			FutureTask<Void> running = bands.putIfAbsent(bandKey, task);
+			try {
+				if(running == null)
+					task.run();
+				(running != null ? running : task).get();
+			} catch(ExecutionException e) {
+				throw e.getCause() instanceof Exception ex ? ex : e;
+			} finally {
+				if(running == null)
+					bands.remove(bandKey);
+			}
+			t = getCachedTile(level, tileX, tileY);
+			if(t != null)
+				return t;
 			if(running == null)
-				task.run();
-			(running != null ? running : task).get();
-		} catch(ExecutionException e) {
-			throw e.getCause() instanceof Exception ex ? ex : e;
-		} finally {
-			if(running == null)
-				bands.remove(bandKey);
+				break;
 		}
-		t = getCachedTile(level, tileX, tileY);
-		if(t == null) // evicted at once (a tiny cache): compute the tile alone
-			return computeTile(level, tileX, tileY);
-		return t;
+		return computeTile(level, tileX, tileY); // evicted at once (a tiny cache): the tile alone
+	}
+
+	/* The first and the last tile computed with a tile: the view and its width on both sides, or the whole row */
+	private int[] columns(int level, int tileX, int tileY) {
+
+		int last = (getWidth(level) - 1) / TILE, size = TILE << level;
+		Rectangle v = view;
+		if(v != null && !v.isEmpty() && (long)tileY * size < v.y + v.height && (tileY + 1L) * size > v.y) {
+			int c0 = Math.max(0, v.x - v.width) / size, c1 = (int)Math.min(last, (v.x + 2L * v.width) / size);
+			if(tileX >= c0 && tileX <= c1)
+				return new int[]{c0, c1};
+		}
+		return new int[]{0, last};
+	}
+
+	/* The part of the view whose level-0 pixels are kept: its centre if it is too large */
+	private Rectangle keptRegion() {
+
+		Rectangle v = view;
+		if(v == null || v.isEmpty())
+			return null;
+		double f = Math.sqrt((double)VIEW_BYTES / bytesPerPixel(base.getBitDepth()) / ((double)v.width * v.height));
+		if(f >= 1)
+			return v;
+		int w = (int)(v.width * f), h = (int)(v.height * f);
+		return new Rectangle(v.x + (v.width - w) / 2, v.y + (v.height - h) / 2, w, h);
 	}
 
 	/* The tile of a level in memory (cached, a copy of its part of the level) */
@@ -274,11 +324,11 @@ public final class ComputedLevels {
 		}
 	}
 
-	/* A band of a finer level (tileX -1: the whole width), its tiles into the cache */
-	private void computeBand(int level, int tileX, int tileY) throws Exception {
+	/* A band of a finer level (the tiles tileX0 - tileX1 of a row), its tiles into the cache */
+	private void computeBand(int level, int tileX0, int tileX1, int tileY) throws Exception {
 
 		int lw = getWidth(level), lh = getHeight(level);
-		int ox0 = tileX < 0 ? 0 : tileX * TILE, ox1 = tileX < 0 ? lw : Math.min(lw, ox0 + TILE);
+		int ox0 = tileX0 * TILE, ox1 = Math.min(lw, (tileX1 + 1) * TILE);
 		int oy0 = tileY * TILE, oy1 = Math.min(lh, oy0 + TILE);
 		int bw = ox1 - ox0, bh = oy1 - oy0;
 		Object band = newPixels(bw * bh);
@@ -333,24 +383,20 @@ public final class ComputedLevels {
 		int cores = Runtime.getRuntime().availableProcessors();
 		int batch = (int)Math.max(1, Math.min(cores, Math.min(ACC_BUDGET / rowBytes / openRows, DECODE_BUDGET / (tileBytes * ntx))));
 		Map<Integer, Acc> accs = new ConcurrentHashMap<>();
+		/* Bands for the view (not the pass over the whole image): the level-0 pixels shown are kept for zooming in */
+		StripTiles strips = status == null && srcTileW >= w0 && level0 != null ? level0.get() : null;
+		Rectangle kept = strips != null ? keptRegion() : null;
 		int rows = ty1 - ty0 + 1;
 		AtomicInteger done = new AtomicInteger();
 		for(int b = ty0; b <= ty1; b += batch) {
 			int first = b, last = Math.min(ty1, b + batch - 1);
 			int n = (last - first + 1) * ntx;
-			Exception[] error = new Exception[1];
-			POOL.submit(() -> IntStream.range(0, n).parallel().forEach(i -> {
-				if(error[0] != null)
-					return;
-				try {
-					Tile t = source.read(tx0 + i % ntx, first + i / ntx);
-					add(t, f, c0, c1, r0, r1, ox0, ow, ch, accs);
-				} catch(Exception e) {
-					error[0] = e;
-				}
-			})).get();
-			if(error[0] != null)
-				throw error[0];
+			Parallel.run(n, i -> {
+				Tile t = source.read(tx0 + i % ntx, first + i / ntx);
+				add(t, f, c0, c1, r0, r1, ox0, ow, ch, accs);
+				if(kept != null)
+					strips.offer(t, kept);
+			});
 			/* The output rows whose level-0 rows have all been added */
 			int added = (int)Math.min(r1, (long)(last + 1) * th0);
 			List<Integer> complete = new ArrayList<>();
@@ -358,12 +404,7 @@ public final class ComputedLevels {
 				if(Math.min(r1, (o + 1L) * f) <= added)
 					complete.add(o);
 			Collections.sort(complete);
-			for(int o : complete) {
-				Acc a = accs.remove(o);
-				write(a, o, f, c0, c1, r0, r1, ox0, ow, oy0, ch, dst);
-				if(chain != null)
-					chain.add(0, o, a.sum);
-			}
+			writeRows(complete, accs, f, c0, c1, r0, r1, ox0, ow, oy0, ch, dst, chain);
 			int d = done.addAndGet(last - first + 1);
 			if(status != null) {
 				IJ.showStatus(status + ": " + d + "/" + rows);
@@ -372,14 +413,26 @@ public final class ComputedLevels {
 		}
 		List<Integer> rest = new ArrayList<>(accs.keySet());
 		Collections.sort(rest);
-		for(int o : rest) {
+		writeRows(rest, accs, f, c0, c1, r0, r1, ox0, ow, oy0, ch, dst, chain);
+		if(status != null)
+			IJ.showProgress(1.0);
+	}
+
+	/* Writes finished output rows (in parallel) and passes their sums on (in order) */
+	private void writeRows(List<Integer> rows, Map<Integer, Acc> accs, int f, int c0, int c1, int r0, int r1, int ox0, int ow, int oy0, int ch, Object dst, Chain chain)
+			throws Exception {
+
+		if(rows.isEmpty())
+			return;
+		Parallel.run(rows.size(), i -> {
+			int o = rows.get(i);
+			write(accs.get(o), o, f, c0, c1, r0, r1, ox0, ow, oy0, ch, dst);
+		});
+		for(int o : rows) {
 			Acc a = accs.remove(o);
-			write(a, o, f, c0, c1, r0, r1, ox0, ow, oy0, ch, dst);
 			if(chain != null)
 				chain.add(0, o, a.sum);
 		}
-		if(status != null)
-			IJ.showProgress(1.0);
 	}
 
 	/* Adds the pixels of a level-0 tile to the sums of its output rows */

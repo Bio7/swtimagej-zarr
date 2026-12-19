@@ -143,11 +143,12 @@ The pyramid view works as for Zarr (see `TiledPyramid` and `PyramidView`).
 55,000 x 58,000 pixels): when the image has more than 64 megapixels, the lower levels are
 computed from it (`ComputedLevels`). Level k holds the means of 2^k x 2^k pixels (RGB per
 channel).
-- The coarser levels (up to about 256 MB) are computed in one parallel pass over the whole image
+- The coarser levels (the finest up to 256 MB, or 512 MB if that is at most 1/8 of the free memory) are computed in one parallel pass over the whole image
   when the overview is opened. For a 5 GB Deflate BigTIFF (55320 x 57844 RGB) this takes 9 s
   locally and 12 s over HTTP.
-- The finer levels are computed band by band when the pyramid view needs them (about 0.3–0.6 s
-  per band).
+- The finer levels are computed when the pyramid view needs them, the strips decoded on all cores
+  (0.2–0.5 s for a view of 1600 x 1000 pixels). The level-0 pixels of the view are kept (up to
+  128 MB): zooming in further does not decode the strips again. Tested with `StripZoomCheck`.
 - Every pixel of every level was checked against the means of level 0.
 
 **From a URL:** File > Import > Slide or Large TIFF (local or URL)... also reads a TIFF, BigTIFF, OME-TIFF or slide

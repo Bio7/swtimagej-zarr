@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 
 import fitsswt.FitsSource;
 import zarrswt.ComputedLevels;
+import zarrswt.Parallel;
 import zarrswt.StripTiles;
 import zarrswt.Tile;
 import zarrswt.TiledPyramid;
@@ -109,6 +110,21 @@ public final class TiffPyramid implements TiledPyramid {
 		this.computed = levels.size() == 1 && base.ndpi == null && (long)base.width * base.height > computedLevelsPixels
 				? new ComputedLevels(this, base.tileWidth, base.tileHeight, this::readLevel0Uncached)
 				: null;
+		if(computed != null)
+			computed.setLevel0(() -> stripTiles(0));
+	}
+
+	@Override
+	public boolean isReadInRows(int level) {
+
+		return isComputed(level) ? computed.isReadInRows(level) : stripTiles(level) != null;
+	}
+
+	@Override
+	public void setView(int x, int y, int w, int h) {
+
+		if(computed != null)
+			computed.setView(x, y, w, h);
 	}
 
 	/* Wide levels in strips: virtual tiles (see StripTiles), per level */
@@ -128,16 +144,12 @@ public final class TiffPyramid implements TiledPyramid {
 				int s0 = band * k, s1 = Math.min(f.offsets.length, s0 + k);
 				if(s1 - s0 == 1)
 					return readUncached(f, l, 0, s0).pixels;
-				Object px = null;
-				int at = 0;
-				for(int s = s0; s < s1; s++) {
-					Tile t = readUncached(f, l, 0, s);
-					int n = t.width * t.height;
-					if(px == null)
-						px = java.lang.reflect.Array.newInstance(t.pixels.getClass().getComponentType(), f.width * Math.min(k * f.tileHeight, f.height - s0 * f.tileHeight));
-					System.arraycopy(t.pixels, 0, px, at, n);
-					at += n;
-				}
+				/* The strips of the band in parallel */
+				Object px = PyramidPixels.empty(bitDepth, f.width * Math.min(k * f.tileHeight, f.height - s0 * f.tileHeight));
+				Parallel.run(s1 - s0, i -> {
+					Tile t = readUncached(f, l, 0, s0 + i);
+					System.arraycopy(t.pixels, 0, px, i * f.tileHeight * f.width, t.width * t.height);
+				});
 				return px;
 			});
 		});
