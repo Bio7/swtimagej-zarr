@@ -35,6 +35,7 @@ None of the libraries is under the GPL or LGPL.
 | Protocol Buffers (protobuf-java) | 4.31.1 | BSD-3-Clause | `licenses/protobuf-BSD-3-Clause.txt` |
 | RE2/J | 1.3 | BSD-3-Clause (Go License) | `licenses/re2j-BSD-3-Clause.txt` |
 | JDOM 2 | 2.0.6.1 | JDOM License (Apache style, BSD-like) | in the jar |
+| SnakeYAML (org.yaml) | 2.3 | Apache-2.0 | `licenses/Apache-2.0.txt` |
 | SLF4J API | 2.0.17 | MIT | in the jar |
 
 The Public Suffix List in OkHttp is the only part under a copyleft license (MPL-2.0, file-level
@@ -47,4 +48,4 @@ zarr-java command line tool (left out of the build).
 The TIFF reader is an independent implementation. Format details (NDPI 64-bit offsets, Philips
 image sizes, the SVS thumbnail rule) follow the published behavior of tifffile (BSD-3-Clause)
 and OpenSlide (LGPL-2.1); no code of either was copied. The FITS reader is an independent
-implementation of the FITS standard.
+implementation of the FITS standard, the ASDF reader of the ASDF standard.

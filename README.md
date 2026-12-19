@@ -218,6 +218,36 @@ Tested (`FitsCheck`, `RemoteFitsCheck`):
   An overview needs every n-th row of the whole width, so remote reading suits fast servers or
   regions at full resolution; for repeated work, download the file.
 
+## ASDF files (astronomy)
+
+**File > Import > ASDF (local or URL)...** opens arrays of ASDF files (Advanced Scientific Data
+Format, e.g. the data of the Roman Space Telescope), from a local file or an http(s) URL:
+- If the file has several arrays, a dialog lists them by their place in the tree with size and type
+  (e.g. `roman/data`, `roman/err`, `roman/dq`). Then the level and the pyramid view, as for FITS.
+- Data types: 8, 16, 32 and 64-bit integers, bool8, float16, float32, float64, big and little
+  endian (the 32-bit integers and the 64-bit types exact with the option 64-bit). Arrays with more
+  than two axes open as a stack; views (offset, strides) and streamed arrays are supported.
+- The first row is at the bottom, as for FITS.
+- Blocks without compression and with lz4 are read in parts; zlib and bzp2 blocks are one stream
+  and are decompressed as a whole into memory (from a URL, all compressed blocks are downloaded
+  as a whole).
+- The value unit of quantities and the pixel size of Roman mosaics (`meta/wcsinfo/pixel_scale`)
+  are set; the tree (YAML) is in Image > Show Info.
+- Not supported: sky coordinates (gwcs), tables, complex numbers, masks, short arrays stored in the
+  tree itself, and data in other files (e.g. an ASDF file that only refers to FITS files).
+
+Macro (location, array or "auto", level or "auto", pyramid view[, "64-bit"]):
+
+    call("asdfswt.Asdf_Pyramid_Reader.open", "/path/image.asdf", "roman/data", "auto", "true");
+
+`call("asdfswt.Asdf_Pyramid_Reader.list", "/path/image.asdf")` returns the arrays of a file.
+
+Tested (`AsdfCheck`): 99 arrays in files written with the Python libraries asdf 6.0 and
+roman_datamodels 1.2 (simulated Roman level 1, 2 and 3 files; all data types with each
+compression; views), all planes and levels equal to the values these libraries read, local and
+over HTTP. 20000 x 20000 float32 (1.6 GB), level 2 opened: 0.15 s without compression, 1 s with
+lz4, 2.7 s with zlib.
+
 ## 64-bit images
 
 32-bit float holds about 7 significant digits: integers above 16,777,216 (2^24) and float64
@@ -407,6 +437,7 @@ interface (the class `PyramidVolumeView` is only loaded if the interface exists)
 - File > Import > Zarr Zip (SWT)... – a zipped Zarr store.
 - File > Import > Zarr URL (SWT)... – an http(s) address.
 - File > Import > Large FITS (local or URL)... – FITS images of any size (astronomy), also over HTTP.
+- File > Import > ASDF (local or URL)... – arrays of ASDF files (astronomy, e.g. Roman Space Telescope), also over HTTP.
 - File > Import > Slide or Large TIFF (local or URL)... – whole-slide images (Aperio SVS, Hamamatsu NDPI), tiled or pyramidal TIFF (OME-TIFF, BigTIFF) and large TIFFs without levels (computed levels), from a file or an http(s) URL (range requests).
 - File > Import > Large JPEG (local or URL)... – JPEGs of any size, decoded in strips, with computed levels.
 - Image > Extract Region from Pyramid... – a region of a finer level as an image.
@@ -470,7 +501,7 @@ mvn package -Pinstall-into-swtimagej -Dswtimagej.plugins=/path/to/SWTImageJ/plug
 
 ## License
 
-Eclipse Public License 2.0 (see LICENSE), also the TIFF, FITS and JPEG readers. zarr-java and the
+Eclipse Public License 2.0 (see LICENSE), also the TIFF, FITS, ASDF and JPEG readers. zarr-java and the
 libraries in `plugins/jars` have their own permissive licenses (MIT, Apache-2.0, BSD); see
 THIRD-PARTY-NOTICES.md and the folder `licenses`. No library is under the GPL or LGPL (OkHttp
 contains the Public Suffix List data, MPL-2.0).

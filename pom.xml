@@ -36,6 +36,7 @@
 		     The platform artifact is chosen by the OS profiles below. -->
 		<swt.version>3.131.0</swt.version>
 		<zarr.version>0.6.0</zarr.version>
+		<snakeyaml.version>2.3</snakeyaml.version>
 		<swt.artifact>org.eclipse.swt.gtk.linux.x86_64</swt.artifact>
 	</properties>
 
@@ -68,6 +69,13 @@
 					<artifactId>picocli</artifactId>
 				</exclusion>
 			</exclusions>
+		</dependency>
+
+		<!-- SnakeYAML (Apache-2.0): the tree of ASDF files -->
+		<dependency>
+			<groupId>org.yaml</groupId>
+			<artifactId>snakeyaml</artifactId>
+			<version>${snakeyaml.version}</version>
 		</dependency>
 
 		<dependency>
