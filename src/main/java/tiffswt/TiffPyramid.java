@@ -70,6 +70,9 @@ public final class TiffPyramid implements TiledPyramid {
 		/* The width of the tile grid: the stored width (Philips: the image is smaller, see philipsSizes()) */
 		int storedWidth;
 
+		/* The rows of a strip in the file, if its strips are divided (see divideStrips()), else 0 */
+		int storedRows;
+
 		int tilesAcross() {
 
 			return ((storedWidth > 0 ? storedWidth : width) + tileWidth - 1) / tileWidth;
@@ -78,7 +81,7 @@ public final class TiffPyramid implements TiledPyramid {
 		@Override
 		public String toString() {
 
-			return width + " x " + height + (tiled ? ", tiles " + tileWidth + " x " + tileHeight : ", strips of " + tileHeight + " rows") + ", "
+			return width + " x " + height + (tiled ? ", tiles " + tileWidth + " x " + tileHeight : ", strips of " + (storedRows > 0 ? storedRows : tileHeight) + " rows") + ", "
 					+ TiffCodecs.name(compression) + ", " + spp + " x " + bps + " bit";
 		}
 	}
@@ -416,7 +419,49 @@ public final class TiffPyramid implements TiledPyramid {
 				f.tiled = true;
 			if(f.compression == TiffCodecs.JPEG && f.mcuStarts != null && f.offsets != null && f.offsets.length == 1)
 				Ndpi.setup(ch, order, f);
+			divideStrips(f);
 			return f;
+		}
+
+		/* Strips with more bytes are divided, into strips of at most so many rows */
+		private static final long LARGE_STRIP = 8L << 20;
+		private static final int DIVIDED_ROWS = 64;
+
+		/*
+		 * Large uncompressed strips (often the whole image is one strip): the rows can be read directly, thus
+		 * they are divided into small strips. Otherwise each tile would read and convert a whole strip.
+		 */
+		private static void divideStrips(Ifd f) {
+
+			if(f.tiled || f.ndpi != null || f.compression != 1 || f.offsets == null || f.counts == null || f.width <= 0 || f.height <= 0)
+				return;
+			if(f.planar == 2 && f.spp > 1 || f.photometric == 6 || f.bps < 8 || f.bps % 8 != 0)
+				return;
+			long rowBytes = (long)f.width * f.spp * (f.bps / 8);
+			int strips = (int)(((long)f.height + f.tileHeight - 1) / f.tileHeight);
+			if(rowBytes * f.tileHeight <= LARGE_STRIP || f.offsets.length < strips || f.counts.length < strips)
+				return;
+			/* A divisor of the rows of a strip, so that no new strip is in two strips of the file */
+			int rows = Math.min(DIVIDED_ROWS, f.tileHeight);
+			while(strips > 1 && f.tileHeight % rows != 0)
+				rows--;
+			if(rows == f.tileHeight)
+				return;
+			int n = (int)(((long)f.height + rows - 1) / rows);
+			long[] offsets = new long[n], counts = new long[n];
+			for(int i = 0; i < n; i++) {
+				int y = i * rows, strip = y / f.tileHeight;
+				long in = (long)(y - strip * f.tileHeight) * rowBytes, size = Math.min(rows, f.height - y) * rowBytes;
+				if(f.offsets[strip] == 0 || f.counts[strip] == 0)
+					continue; // not stored: empty
+				offsets[i] = f.offsets[strip] + in;
+				/* One strip: the size follows from the image (the count may be wrong for more than 4 GB) */
+				counts[i] = strips == 1 ? size : Math.max(0, Math.min(size, f.counts[strip] - in));
+			}
+			f.storedRows = f.tileHeight;
+			f.tileHeight = rows;
+			f.offsets = offsets;
+			f.counts = counts;
 		}
 
 		static int typeSize(int type) {

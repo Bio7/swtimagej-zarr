@@ -149,6 +149,9 @@ channel).
 - The finer levels are computed when the pyramid view needs them, the strips decoded on all cores
   (0.2–0.5 s for a view of 1600 x 1000 pixels). The level-0 pixels of the view are kept (up to
   128 MB): zooming in further does not decode the strips again. Tested with `StripZoomCheck`.
+- Large uncompressed strips (often the whole image is one strip) are divided into strips of up to
+  64 rows, which are read directly. Large compressed strips can only be decoded as a whole: an
+  image in one compressed strip needs the memory for all its pixels.
 - Every pixel of every level was checked against the means of level 0.
 
 **From a URL:** File > Import > Slide or Large TIFF (local or URL)... also reads a TIFF, BigTIFF, OME-TIFF or slide
