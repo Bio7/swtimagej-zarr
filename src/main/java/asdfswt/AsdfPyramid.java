@@ -297,6 +297,17 @@ public final class AsdfPyramid implements TiledPyramid {
 		return v >= 0 ? v : ((v >>> 1) | (v & 1)) * 2.0;
 	}
 
+	/** The bytes of the file that are read for a level (all planes). */
+	public long getReadBytes(int level) {
+
+		if(!array.block.compression.isEmpty())
+			return array.block.used;
+		int n = array.shape.length;
+		long xs = Math.abs(array.strides[n - 1]), ys = Math.abs(array.strides[n - 2]);
+		long f = 1L << level;
+		return planes * (xs > ys ? file.getSource().getReadBytes(getWidth(level), ys * height, xs * f) : file.getSource().getReadBytes(getHeight(level), xs * width, ys * f));
+	}
+
 	/** The levels for the dialog: "k: width x height (factor)". */
 	public String describeLevel(int level) {
 

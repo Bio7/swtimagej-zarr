@@ -91,6 +91,24 @@ abstract class AsdfData {
 		}
 	}
 
+	/* n bytes of a URL, with several requests at the same time */
+	private static byte[] download(FitsSource src, long pos, int n) throws IOException {
+
+		byte[] all = new byte[n];
+		int part = 8 << 20;
+		try {
+			Parallel.run((int)(((long)n + part - 1) / part), i -> {
+				int a = i * part, l = Math.min(part, n - a);
+				System.arraycopy(src.read(pos + a, l), 0, all, a, l);
+			});
+		} catch(IOException | RuntimeException e) {
+			throw e;
+		} catch(Exception e) {
+			throw new IOException(e);
+		}
+		return all;
+	}
+
 	/* Data in pieces of known sizes */
 	private abstract static class Pieces extends AsdfData {
 
@@ -111,6 +129,11 @@ abstract class AsdfData {
 
 		abstract byte[] piece(int i) throws IOException;
 
+		/** Called before the data are read. */
+		void init() throws IOException {
+
+		}
+
 		/** Loads pieces that will be read, in parallel. */
 		void prepare(int[] pieces) throws IOException {
 
@@ -119,6 +142,7 @@ abstract class AsdfData {
 		@Override
 		void readSegments(long[] pos, int len, byte[] out) throws IOException {
 
+			init();
 			java.util.TreeSet<Integer> need = new java.util.TreeSet<>();
 			for(long p : pos) {
 				if(p < 0 || p + len > length())
@@ -152,12 +176,13 @@ abstract class AsdfData {
 
 		final FitsSource src;
 		/* The position and the length of the lz4 block of a piece */
-		final long[] at;
-		final int[] len;
-		final Object[] locks;
+		private long[] at;
+		private int[] len;
+		private Object[] locks;
 		/* An URL: all compressed bytes at once (the lengths of the pieces are within them) */
-		byte[] all;
-		final long allStart;
+		private byte[] all;
+		private final long allStart;
+		private final AsdfFile.Block b;
 		private final LinkedHashMap<Integer, byte[]> cache = new LinkedHashMap<>(64, 0.75f, true);
 		private long cached;
 		private final long maxCached;
@@ -165,12 +190,27 @@ abstract class AsdfData {
 		Lz4(FitsSource src, AsdfFile.Block b) throws IOException {
 
 			this.src = src;
+			this.b = b;
 			allStart = b.start;
 			maxCached = Math.min(512L << 20, Runtime.getRuntime().maxMemory() / 8);
-			if(src.isRemote()) {
+		}
+
+		@Override
+		long length() {
+
+			return b.dataSize;
+		}
+
+		/* Finds the pieces, when the data are first read (a URL: the download) */
+		@Override
+		synchronized void init() throws IOException {
+
+			if(starts != null)
+				return;
+			if(src.isRemote() && all == null) {
 				if(b.used > Integer.MAX_VALUE - 64)
 					throw new IOException("The compressed ASDF block is too large to be read from a URL: download the file");
-				all = src.read(b.start, (int)b.used);
+				all = download(src, b.start, (int)b.used);
 			}
 			List<long[]> p = new ArrayList<>();
 			long pos = b.start, end = b.start + b.used, total = 0;
@@ -189,7 +229,7 @@ abstract class AsdfData {
 			at = new long[p.size()];
 			len = new int[p.size()];
 			locks = new Object[p.size()];
-			starts = new long[p.size() + 1];
+			long[] starts = new long[p.size() + 1];
 			for(int i = 0; i < at.length; i++) {
 				locks[i] = new Object();
 				at[i] = p.get(i)[0];
@@ -197,6 +237,9 @@ abstract class AsdfData {
 				starts[i] = p.get(i)[2];
 			}
 			starts[at.length] = total;
+			if(total < b.dataSize)
+				throw new IOException("The data of the ASDF block are incomplete: " + total + " of " + b.dataSize + " bytes");
+			this.starts = starts;
 		}
 
 		private byte[] read(long pos, int n) throws IOException {

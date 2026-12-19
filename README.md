@@ -231,6 +231,11 @@ Format, e.g. the data of the Roman Space Telescope), from a local file or an htt
 - Blocks without compression and with lz4 are read in parts; zlib and bzp2 blocks are one stream
   and are decompressed as a whole into memory (from a URL, all compressed blocks are downloaded
   as a whole).
+- If reading takes longer than half a second, a window shows the megabytes read, the speed and a
+  Cancel button (also for Large FITS).
+- Servers without several ranges per request (e.g. Amazon S3): neighbouring rows are read together
+  in blocks of 1 MB, so the coarser levels of smaller images read as much as the full resolution
+  (the level list shows how much).
 - The value unit of quantities and the pixel size of Roman mosaics (`meta/wcsinfo/pixel_scale`)
   are set; the tree (YAML) is in Image > Show Info.
 - Not supported: sky coordinates (gwcs), tables, complex numbers, masks, short arrays stored in the

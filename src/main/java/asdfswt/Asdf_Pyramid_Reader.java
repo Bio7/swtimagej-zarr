@@ -15,8 +15,10 @@ package asdfswt;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CancellationException;
 
 import fitsswt.FitsSource;
+import fitsswt.ReadProgress;
 import ij.IJ;
 import ij.ImageListener;
 import ij.ImagePlus;
@@ -63,8 +65,8 @@ public class Asdf_Pyramid_Reader implements PlugIn {
 		}
 		AsdfFile file = null;
 		try {
-			IJ.showStatus("Reading the ASDF tree: " + location);
-			file = AsdfFile.open(location);
+			String l0 = location;
+			file = ReadProgress.run(TITLE, "Reading the list of arrays: " + name(location), () -> AsdfFile.open(l0));
 			if(file.getImages().isEmpty())
 				throw new java.io.IOException(noImages(file));
 			AsdfFile.Array array = file.getImage(macro != null ? ij.Macro.getValue(macro, "array", "auto") : "auto");
@@ -96,7 +98,7 @@ public class Asdf_Pyramid_Reader implements PlugIn {
 			} else {
 				String[] labels = new String[p.getLevelCount()];
 				for(int i = 0; i < labels.length; i++)
-					labels[i] = p.describeLevel(i) + " " + megabytes(bytes(p, i));
+					labels[i] = p.describeLevel(i) + " " + (file.getSource().isRemote() ? megabytes(p.getReadBytes(i)).replace("(", "(reads ") : megabytes(bytes(p, i)));
 				GenericDialog gd = new GenericDialog(TITLE);
 				gd.addMessage(file.getSource().getName() + "\n" + array);
 				gd.addChoice("Level:", labels, labels[level]);
@@ -126,12 +128,20 @@ public class Asdf_Pyramid_Reader implements PlugIn {
 				imp.show();
 			else
 				p.close();
+		} catch(CancellationException e) {
+			if(file != null)
+				file.close();
 		} catch(Throwable e) {
 			if(file != null)
 				file.close();
 			IJ.showStatus("");
 			IJ.error(TITLE, "Can't open\n" + location + "\n \n" + (e instanceof NoClassDefFoundError ? "snakeyaml-*.jar is missing in plugins/jars" : e.getMessage() != null ? e.getMessage() : e));
 		}
+	}
+
+	private static String name(String location) {
+
+		return location.substring(Math.max(location.lastIndexOf('/'), location.lastIndexOf('\\')) + 1);
 	}
 
 	private static String noImages(AsdfFile file) {
@@ -218,14 +228,13 @@ public class Asdf_Pyramid_Reader implements PlugIn {
 		}
 		FitsSource src = p.getFile().getSource();
 		AsdfFile.Array array = p.getArray();
-		IJ.showStatus("Reading " + array.path + ", level " + level + " (" + w + " x " + h + ")");
 		long t0 = System.currentTimeMillis();
-		ImageStack stack = new ImageStack(w, h);
-		for(int z = 0; z < n; z++) {
-			stack.addSlice(null, PyramidView.readLevel(p, level, 0, 0, z));
-			if(n > 1)
-				IJ.showProgress(z + 1, n);
-		}
+		ImageStack stack = ReadProgress.run(TITLE, "Reading " + array.path + ", level " + level + " (" + w + " x " + h + (n > 1 ? " x " + n : "") + ")", src, p.getReadBytes(level), () -> {
+			ImageStack s = new ImageStack(w, h);
+			for(int z = 0; z < n; z++)
+				s.addSlice(null, PyramidView.readLevel(p, level, 0, 0, z));
+			return s;
+		});
 		IJ.showStatus("Level " + level + " read in " + (System.currentTimeMillis() - t0) + " ms");
 		boolean pyr = pyramid && level > 0;
 		ImagePlus imp = new ImagePlus(src.getName() + " " + array.path + (pyr ? " (pyramid)" : level > 0 ? " (level " + level + ")" : ""), stack);

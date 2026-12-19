@@ -105,6 +105,8 @@ public class Fits_Pyramid_Reader implements PlugIn {
 			ImagePlus imp = open(fits, Math.max(0, Math.min(fits.getLevelCount() - 1, level)), pyramid);
 			if(imp != null)
 				imp.show();
+		} catch(java.util.concurrent.CancellationException e) {
+			fits.close();
 		} catch(Throwable e) {
 			fits.close();
 			IJ.error("Large FITS", "Can't read\n" + location + "\n \n" + e);
@@ -119,10 +121,16 @@ public class Fits_Pyramid_Reader implements PlugIn {
 		return fits.getLevelCount() - 1;
 	}
 
+	private static long readBytes(FitsPyramid fits, int level) {
+
+		long row = (long)fits.getWidth(0) * Math.abs(fits.getBitpix()) / 8;
+		return fits.getSource().getReadBytes(fits.getHeight(level), row, row << level);
+	}
+
 	/* The bytes read for a level (all rows of the level, each from its first to its last column) */
 	private static String megabytes(FitsPyramid fits, int level) {
 
-		double b = (double)fits.getHeight(level) * fits.getWidth(0) * Math.abs(fits.getBitpix()) / 8;
+		double b = readBytes(fits, level);
 		return b > 1e9 ? String.format(java.util.Locale.ROOT, "(reads %.1f GB)", b / 1e9) : String.format(java.util.Locale.ROOT, "(reads %.0f MB)", b / 1e6);
 	}
 
@@ -164,9 +172,9 @@ public class Fits_Pyramid_Reader implements PlugIn {
 			IJ.error("Large FITS", "Level " + level + " (" + w + " x " + h + ") is too large for the memory:\nchoose a coarser level (with the pyramid view).");
 			return null;
 		}
-		IJ.showStatus("Reading level " + level + " (" + w + " x " + h + ")");
 		long t0 = System.currentTimeMillis();
-		ImageProcessor ip = PyramidView.readLevel(fits, level, 0, 0, 0);
+		ImageProcessor ip = ReadProgress.run("Large FITS", "Reading level " + level + " (" + w + " x " + h + ")", fits.getSource(),
+				readBytes(fits, level), () -> PyramidView.readLevel(fits, level, 0, 0, 0));
 		IJ.showStatus("Level " + level + " read in " + (System.currentTimeMillis() - t0) + " ms");
 		boolean pyr = pyramid && level > 0;
 		String title = fits.getSource().getName() + (pyr ? " (pyramid)" : level > 0 ? " (level " + level + ")" : "");

@@ -24,10 +24,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Flow;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The bytes of a FITS or TIFF file: a local file or an http(s) URL (HTTP range requests; several
@@ -35,11 +38,30 @@ import java.util.concurrent.Future;
  */
 public abstract class FitsSource implements AutoCloseable {
 
+	private final LongAdder bytesRead = new LongAdder();
+
+	/** The bytes read (or received) until now, for a progress display. */
+	public long getBytesRead() {
+
+		return bytesRead.sum();
+	}
+
+	void addBytesRead(long n) {
+
+		bytesRead.add(n);
+	}
+
 	/** The length of the file in bytes. */
 	public abstract long length();
 
 	/** Reads segments of the same length (positions pos[i]) into out (segment i at i * len). */
 	public abstract void readSegments(long[] pos, int len, byte[] out) throws IOException;
+
+	/** The bytes that are read for n segments of len bytes with a distance of stride bytes (see Http: also those between them). */
+	public long getReadBytes(long n, long len, long stride) {
+
+		return n * len;
+	}
 
 	public byte[] read(long pos, int len) throws IOException {
 
@@ -102,6 +124,7 @@ public abstract class FitsSource implements AutoCloseable {
 					if(n < 0)
 						throw new IOException("End of file at " + p);
 					p += n;
+					addBytesRead(n);
 				}
 			}
 		}
@@ -128,7 +151,12 @@ public abstract class FitsSource implements AutoCloseable {
 		}
 	}
 
-	/* An http(s) URL: range requests, up to MAX_RANGES segments per request, requests in parallel */
+	/*
+	 * An http(s) URL: range requests, up to MAX_RANGES segments per request, requests in parallel.
+	 * Some servers (e.g. Amazon S3) don't support several ranges in a request and answer with the whole
+	 * file: there, segments close to each other are read with the bytes between them, in blocks that
+	 * are kept for the neighbouring tiles; others with one request each.
+	 */
 	static final class Http extends FitsSource {
 
 		private static final int MAX_RANGES = 64, THREADS = 8;
@@ -140,7 +168,12 @@ public abstract class FitsSource implements AutoCloseable {
 			t.setDaemon(true);
 			return t;
 		});
-		private volatile boolean multipart = true;
+		private static final int BLOCK = 1 << 20, MAX_GAP = 256 << 10;
+		private static final long MAX_BLOCKS = 128;
+		/* Null: not tested yet */
+		private volatile Boolean multipart;
+		/* The last blocks used, also those being read */
+		private final LinkedHashMap<Long, Future<byte[]>> blocks = new LinkedHashMap<>(64, 0.75f, true);
 
 		Http(String url) throws IOException {
 
@@ -179,13 +212,21 @@ public abstract class FitsSource implements AutoCloseable {
 		@Override
 		public void readSegments(long[] pos, int len, byte[] out) throws IOException {
 
+			if(pos.length > 1 && !isMultipart() && isClose(pos, len)) {
+				readBlocks(pos, len, out);
+				return;
+			}
 			List<Future<?>> parts = new ArrayList<>();
 			for(int start = 0; start < pos.length; start += MAX_RANGES) {
 				int s = start, e = Math.min(pos.length, start + MAX_RANGES);
-				parts.add(pool.submit(() -> {
-					readGroup(pos, s, e, len, out);
-					return null;
-				}));
+				try {
+					parts.add(pool.submit(() -> {
+						readGroup(pos, s, e, len, out);
+						return null;
+					}));
+				} catch(java.util.concurrent.RejectedExecutionException x) {
+					throw new IOException("The file is closed: " + uri);
+				}
 			}
 			try {
 				for(Future<?> f : parts)
@@ -193,15 +234,111 @@ public abstract class FitsSource implements AutoCloseable {
 			} catch(InterruptedException e) {
 				Thread.currentThread().interrupt();
 				throw new IOException(e);
+			} catch(java.util.concurrent.CancellationException e) {
+				throw new IOException("The file is closed: " + uri);
 			} catch(java.util.concurrent.ExecutionException e) {
 				throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+			}
+		}
+
+		/* Tests once, with two single bytes, if the server supports several ranges in a request */
+		private synchronized boolean isMultipart() throws IOException {
+
+			if(multipart == null) {
+				if(length < 4096)
+					return multipart = false;
+				try {
+					HttpResponse<byte[]> r = client.send(request().header("Range", "bytes=0-0," + length / 2 + "-" + length / 2).build(), counted());
+					multipart = r.statusCode() == 206 && r.headers().firstValue("Content-Type").orElse("").startsWith("multipart/byteranges");
+				} catch(InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IOException(e);
+				} catch(IOException e) {
+					multipart = false;
+				}
+			}
+			return multipart;
+		}
+
+		@Override
+		public long getReadBytes(long n, long len, long stride) {
+
+			try {
+				return n > 1 && stride > len && stride - len <= MAX_GAP && !isMultipart() ? n * stride : n * len;
+			} catch(IOException e) {
+				return n * len;
+			}
+		}
+
+		/* True if at most MAX_GAP bytes are between neighbouring segments (forward or backward) */
+		private static boolean isClose(long[] pos, int len) {
+
+			for(int i = 1; i < pos.length; i++)
+				if(Math.abs(pos[i] - pos[i - 1]) - len > MAX_GAP)
+					return false;
+			return true;
+		}
+
+		private void readBlocks(long[] pos, int len, byte[] out) throws IOException {
+
+			java.util.TreeMap<Long, Future<byte[]>> need = new java.util.TreeMap<>();
+			synchronized(blocks) {
+				for(long p : pos)
+					for(long b = p / BLOCK; b * BLOCK < p + len; b++)
+						if(!need.containsKey(b)) {
+							Future<byte[]> f = blocks.get(b);
+							if(f == null) {
+								long start = b * BLOCK;
+								int n = (int)Math.min(BLOCK, length - start);
+								if(n <= 0)
+									throw new IOException("End of file at " + start);
+								try {
+									f = pool.submit(() -> {
+										byte[] d = new byte[n];
+										single(start, n, d, 0);
+										return d;
+									});
+								} catch(java.util.concurrent.RejectedExecutionException x) {
+									throw new IOException("The file is closed: " + uri);
+								}
+								blocks.put(b, f);
+							}
+							need.put(b, f);
+						}
+				var it = blocks.entrySet().iterator();
+				while(blocks.size() > MAX_BLOCKS && it.hasNext())
+					if(it.next().getValue().isDone())
+						it.remove();
+			}
+			for(var e : need.entrySet()) {
+				byte[] d;
+				try {
+					d = e.getValue().get();
+				} catch(InterruptedException x) {
+					Thread.currentThread().interrupt();
+					throw new IOException(x);
+				} catch(java.util.concurrent.CancellationException x) {
+					throw new IOException("The file is closed: " + uri);
+				} catch(java.util.concurrent.ExecutionException x) {
+					/* Read again the next time */
+					synchronized(blocks) {
+						blocks.remove(e.getKey(), e.getValue());
+					}
+					throw x.getCause() instanceof IOException io ? io : new IOException(x.getCause());
+				}
+				long start = e.getKey() * BLOCK;
+				for(int i = 0; i < pos.length; i++) {
+					long a = Math.max(pos[i], start), z = Math.min(pos[i] + len, start + d.length);
+					if(a < z)
+						System.arraycopy(d, (int)(a - start), out, i * len + (int)(a - pos[i]), (int)(z - a));
+				}
 			}
 		}
 
 		/* Segments s..e-1: one multipart request, or one request per segment */
 		private void readGroup(long[] pos, int s, int e, int len, byte[] out) throws IOException, InterruptedException {
 
-			if(e - s == 1 || !multipart) {
+			if(e - s == 1 || !isMultipart()) {
 				for(int i = s; i < e; i++)
 					single(pos[i], len, out, i * len);
 				return;
@@ -209,7 +346,7 @@ public abstract class FitsSource implements AutoCloseable {
 			StringBuilder range = new StringBuilder("bytes=");
 			for(int i = s; i < e; i++)
 				range.append(i > s ? "," : "").append(pos[i]).append('-').append(pos[i] + len - 1);
-			HttpResponse<byte[]> r = client.send(request().header("Range", range.toString()).build(), HttpResponse.BodyHandlers.ofByteArray());
+			HttpResponse<byte[]> r = client.send(request().header("Range", range.toString()).build(), counted());
 			String type = r.headers().firstValue("Content-Type").orElse("");
 			if(r.statusCode() != 206 || !type.startsWith("multipart/byteranges")) {
 				/* No multipart: one range per request from now on */
@@ -223,9 +360,91 @@ public abstract class FitsSource implements AutoCloseable {
 			parseMultipart(r.body(), boundary, pos, s, e, len, out);
 		}
 
+		/* The body as a byte array; its bytes are counted as they arrive. Only of a partial answer (206): the whole file is not received */
+		private HttpResponse.BodyHandler<byte[]> counted() {
+
+			return info -> {
+				if(info.statusCode() != 206)
+					return new Refused();
+				HttpResponse.BodySubscriber<byte[]> all = HttpResponse.BodySubscribers.ofByteArray();
+				return new HttpResponse.BodySubscriber<>() {
+
+					@Override
+					public java.util.concurrent.CompletionStage<byte[]> getBody() {
+
+						return all.getBody();
+					}
+
+					@Override
+					public void onSubscribe(Flow.Subscription s) {
+
+						all.onSubscribe(s);
+					}
+
+					@Override
+					public void onNext(List<ByteBuffer> buffers) {
+
+						long n = 0;
+						for(ByteBuffer b : buffers)
+							n += b.remaining();
+						addBytesRead(n);
+						all.onNext(buffers);
+					}
+
+					@Override
+					public void onError(Throwable t) {
+
+						all.onError(t);
+					}
+
+					@Override
+					public void onComplete() {
+
+						all.onComplete();
+					}
+				};
+			};
+		}
+
+		/* Ends the transfer of an answer that is not wanted */
+		private static final class Refused implements HttpResponse.BodySubscriber<byte[]> {
+
+			private final java.util.concurrent.CompletableFuture<byte[]> body = new java.util.concurrent.CompletableFuture<>();
+
+			@Override
+			public java.util.concurrent.CompletionStage<byte[]> getBody() {
+
+				return body;
+			}
+
+			@Override
+			public void onSubscribe(Flow.Subscription s) {
+
+				s.cancel();
+				body.complete(new byte[0]);
+			}
+
+			@Override
+			public void onNext(List<ByteBuffer> buffers) {
+
+			}
+
+			@Override
+			public void onError(Throwable t) {
+
+				body.complete(new byte[0]);
+			}
+
+			@Override
+			public void onComplete() {
+
+				body.complete(new byte[0]);
+			}
+		}
+
 		private void single(long p, int len, byte[] out, int off) throws IOException, InterruptedException {
 
-			HttpResponse<byte[]> r = client.send(request().header("Range", "bytes=" + p + "-" + (p + len - 1)).build(), HttpResponse.BodyHandlers.ofByteArray());
+			HttpResponse<byte[]> r = client.send(request().header("Range", "bytes=" + p + "-" + (p + len - 1)).build(), counted());
 			byte[] body = r.body();
 			if(r.statusCode() != 206 || body.length < len)
 				throw new IOException("HTTP " + r.statusCode() + ", " + body.length + " of " + len + " bytes at " + p);
@@ -295,7 +514,13 @@ public abstract class FitsSource implements AutoCloseable {
 		@Override
 		public void close() {
 
-			pool.shutdownNow();
+			/* Requests that wait are never run: cancelled, so that nobody waits for them */
+			for(Runnable r : pool.shutdownNow())
+				if(r instanceof Future<?> f)
+					f.cancel(true);
+			synchronized(blocks) {
+				blocks.clear();
+			}
 		}
 	}
 }
