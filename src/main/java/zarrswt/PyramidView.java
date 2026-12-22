@@ -298,11 +298,13 @@ public class PyramidView implements ViewportProvider {
 			ys[j] = Math.min(lh - 1, (int)((y + (j + 0.5) * h / vh) * sy));
 		int tx0 = xs[0] / tw, tx1 = xs[vw - 1] / tw, ty0 = ys[0] / th, ty1 = ys[vh - 1] / th;
 		int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1;
+		/* The overview level: the pixels of the image itself if it holds this plane (no tile is read and decoded here) */
+		Object plane = load ? overviewPlane(c, zImage, t, lw, lh) : null;
 		Tile[] tiles = new Tile[ntx * nty];
 		for(int ty = ty0; ty <= ty1; ty++) {
 			for(int tx = tx0; tx <= tx1; tx++) {
 				Tile tile = pyramid.getCachedTile(l, t, c, z, tx, ty);
-				if(tile == null && load) {
+				if(tile == null && load && plane == null) {
 					try {
 						tile = pyramid.readTile(l, t, c, z, tx, ty);
 					} catch(Exception e) {
@@ -346,21 +348,28 @@ public class PyramidView implements ViewportProvider {
 					continue;
 				int lx = xs[i];
 				Tile tile = tiles[tyi * ntx + (lx / tw - tx0)];
-				if(tile == null) {
+				Object src;
+				int k;
+				if(tile != null) {
+					src = tile.pixels;
+					k = (ly - tile.y) * tile.width + (lx - tile.x);
+				} else if(plane != null) {
+					src = plane;
+					k = ly * lw + lx;
+				} else {
 					n++;
 					continue;
 				}
-				int k = (ly - tile.y) * tile.width + (lx - tile.x);
 				if(dst instanceof byte[] d)
-					d[row + i] = ((byte[])tile.pixels)[k];
+					d[row + i] = ((byte[])src)[k];
 				else if(dst instanceof short[] d)
-					d[row + i] = ((short[])tile.pixels)[k];
+					d[row + i] = ((short[])src)[k];
 				else if(dst instanceof int[] d)
-					d[row + i] = ((int[])tile.pixels)[k];
+					d[row + i] = ((int[])src)[k];
 				else if(dst instanceof double[] d)
-					d[row + i] = ((double[])tile.pixels)[k];
+					d[row + i] = ((double[])src)[k];
 				else
-					((float[])dst)[row + i] = ((float[])tile.pixels)[k];
+					((float[])dst)[row + i] = ((float[])src)[k];
 				missing[row + i] = false;
 			}
 			left[j] = n;
@@ -369,6 +378,32 @@ public class PyramidView implements ViewportProvider {
 		for(int n : left)
 			sum += n;
 		return sum;
+	}
+
+	/*
+	 * The pixels of the image (the overview level) for the plane c, z, t if it holds them in
+	 * memory with the size of the level and the type of the tiles (not a virtual stack), else null
+	 */
+	private Object overviewPlane(int c, int z, int t, int lw, int lh) {
+
+		ImageProcessor ip;
+		if(imp.getStackSize() == 1)
+			ip = imp.getProcessor();
+		else {
+			ij.ImageStack stack = imp.getStack();
+			if(stack == null || stack.isVirtual())
+				return null;
+			int index = imp.getStackIndex(c + 1, z + 1, t + 1);
+			ip = index >= 1 && index <= stack.getSize() ? stack.getProcessor(index) : null;
+		}
+		if(ip == null || ip.getWidth() != lw || ip.getHeight() != lh)
+			return null;
+		Object pixels = ip.getPixels();
+		int bits = pyramid.getBitDepth();
+		/* The type of the processor of the view (createProcessor()) */
+		boolean type = bits == 8 ? pixels instanceof byte[]
+				: bits == 16 ? pixels instanceof short[] : bits == 24 ? pixels instanceof int[] : bits == 64 ? pixels instanceof double[] : pixels instanceof float[];
+		return type ? pixels : null;
 	}
 
 	private void requestTile(int l, int t, int c, int z, int tx, int ty) {
