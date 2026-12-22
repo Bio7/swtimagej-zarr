@@ -463,6 +463,14 @@ call("zarrswt.Zarr_Reader.open", "/data/image.ome.zarr", "0", "true");  // locat
 
 With the command: `run("Zarr (SWT)...", "open=/data/image.ome.zarr level=1 virtual");`
 
+## Previews for file browsers
+
+`zarrswt.Preview` lets a file browser (e.g. a thumbnail view) use the plugin. A browser can call it by reflection, so it needs no dependency on the plugin:
+
+- `accepts(path)`: true for a Zarr folder, a `.zarr.zip` file, a slide or tiled TIFF, a FITS or an ASDF file, and a JPEG with more than 64 megapixels.
+- `thumbnail(path, size)`: a small `ImagePlus` from the coarsest level that is at least `size` pixels wide or high. It uses the middle z plane, and the channels of an OME-Zarr image as a composite with their colors. A large JPEG is not decoded fully: the preview uses the mean of each 8 × 8 block (a few seconds for gigapixels).
+- `open(path)`: opens the file with its reader and the dialog of the levels.
+
 ## Build
 
 Requires Java 21 and Maven. Copy `org.eclipse.swt.imagej_*.jar` from your SWTImageJ
@@ -476,22 +484,25 @@ mvn package
 ```
 
 Results:
-- `target/Zarr_Reader_SWT.jar` – the plugin;
-- `target/jars/` – zarr-java and its libraries (about 30 MB).
+- `target/Zarr_Reader_SWT.jar` – the plugin with zarr-java and its libraries (about 30 MB). Their
+  packages are renamed (`zarrswt.lib.*`), so other jars in `plugins/jars` (e.g. Bio-Formats, which
+  contains older Jackson, Guava and Apache Commons classes) don't interfere.
 
 The AWS S3 SDK and the zarr-java command line tool are left out.
 
 ## Install
 
 From a release: unzip `swtimagej-zarr-<version>.zip` into the SWTImageJ folder (it contains
-`plugins/Zarr_Reader_SWT.jar` and the libraries in `plugins/jars`) and restart SWTImageJ. The
+`plugins/Zarr_Reader_SWT.jar`) and restart SWTImageJ. The
 plugin needs an SWTImageJ with the pyramid API (branch `develop`, until it is released).
 
 From a build:
 
 1. Copy `Zarr_Reader_SWT.jar` into the `plugins` folder of SWTImageJ.
-2. Copy the jars of `target/jars/` into `plugins/jars`.
-3. Restart SWTImageJ.
+2. Restart SWTImageJ.
+
+The jars which earlier versions installed in `plugins/jars` (zarr-java, Jackson, ...) are not used
+any more and can be removed, unless another plugin needs them.
 
 Or build and install in one step:
 
@@ -511,7 +522,7 @@ mvn package -Pinstall-into-swtimagej -Dswtimagej.plugins=/path/to/SWTImageJ/plug
 ## License
 
 Eclipse Public License 2.0 (see LICENSE), also the TIFF, FITS, ASDF and JPEG readers. zarr-java and the
-libraries in `plugins/jars` have their own permissive licenses (MIT, Apache-2.0, BSD); see
+libraries in the jar have their own permissive licenses (MIT, Apache-2.0, BSD); see
 THIRD-PARTY-NOTICES.md and the folder `licenses`. No library is under the GPL or LGPL (OkHttp
 contains the Public Suffix List data, MPL-2.0).
 

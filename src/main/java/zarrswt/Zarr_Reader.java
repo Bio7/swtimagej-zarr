@@ -350,7 +350,7 @@ public class Zarr_Reader implements PlugIn {
 	private static String message(Throwable e) {
 
 		if(e instanceof NoClassDefFoundError || e instanceof ClassNotFoundException)
-			return "A library is missing: " + e.getMessage() + "\nCopy the jars of the release into plugins/jars and restart.";
+			return "A library is missing: " + e.getMessage() + "\nInstall Zarr_Reader_SWT.jar of the release again and restart.";
 		String m = e.getMessage();
 		return e.getClass().getSimpleName() + (m != null ? ": " + m : "");
 	}

@@ -6,7 +6,7 @@
 
 	<groupId>org.swtimagej.plugins</groupId>
 	<artifactId>swtimagej-zarr</artifactId>
-	<version>0.2.11</version>
+	<version>0.2.12</version>
 	<packaging>jar</packaging>
 
 	<name>Zarr Reader (SWT)</name>
@@ -100,7 +100,13 @@
 				<targetPath>META-INF</targetPath>
 				<includes>
 					<include>LICENSE</include>
+					<include>THIRD-PARTY-NOTICES.md</include>
 				</includes>
+			</resource>
+			<!-- The license texts of the libraries in the jar -->
+			<resource>
+				<directory>${project.basedir}/licenses</directory>
+				<targetPath>META-INF/licenses</targetPath>
 			</resource>
 		</resources>
 
@@ -157,21 +163,128 @@ lib/org.eclipse.swt.imagej.jar, or pass its location with -Dswtimagej.jar=... (s
 				<version>3.3.1</version>
 			</plugin>
 
-			<!-- zarr-java and its runtime dependencies for plugins/jars -->
+			<!--
+			  zarr-java and its libraries in the plugin jar, with their packages renamed (zarrswt.lib.*):
+			  other jars in plugins/jars (e.g. bioformats_package.jar, which contains older Jackson,
+			  Guava, Apache Commons, NetCDF classes) cannot replace them. The native libraries
+			  (zstd-jni, blosc-java) keep their packages (their JNI functions depend on them).
+			-->
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
-				<artifactId>maven-dependency-plugin</artifactId>
-				<version>3.8.1</version>
+				<artifactId>maven-shade-plugin</artifactId>
+				<version>3.6.0</version>
 				<executions>
 					<execution>
-						<id>copy-runtime-jars</id>
 						<phase>package</phase>
 						<goals>
-							<goal>copy-dependencies</goal>
+							<goal>shade</goal>
 						</goals>
 						<configuration>
-							<outputDirectory>${project.build.directory}/jars</outputDirectory>
-							<includeScope>runtime</includeScope>
+							<createDependencyReducedPom>false</createDependencyReducedPom>
+							<filters>
+								<filter>
+									<artifact>*:*</artifact>
+									<excludes>
+										<exclude>module-info.class</exclude>
+										<!-- not a multi-release jar: the versioned classes would keep their old packages -->
+										<exclude>META-INF/versions/**</exclude>
+										<exclude>META-INF/*.SF</exclude>
+										<exclude>META-INF/*.DSA</exclude>
+										<exclude>META-INF/*.RSA</exclude>
+										<exclude>META-INF/MANIFEST.MF</exclude>
+									</excludes>
+								</filter>
+							</filters>
+							<relocations>
+								<relocation>
+									<pattern>com.fasterxml.</pattern>
+									<shadedPattern>zarrswt.lib.com.fasterxml.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>com.google.</pattern>
+									<shadedPattern>zarrswt.lib.com.google.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.apache.commons.</pattern>
+									<shadedPattern>zarrswt.lib.org.apache.commons.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.apache.http.</pattern>
+									<shadedPattern>zarrswt.lib.org.apache.http.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>ucar.</pattern>
+									<shadedPattern>zarrswt.lib.ucar.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>thredds.</pattern>
+									<shadedPattern>zarrswt.lib.thredds.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.joda.</pattern>
+									<shadedPattern>zarrswt.lib.org.joda.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>okhttp3.</pattern>
+									<shadedPattern>zarrswt.lib.okhttp3.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>okio.</pattern>
+									<shadedPattern>zarrswt.lib.okio.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.yaml.</pattern>
+									<shadedPattern>zarrswt.lib.org.yaml.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>javax.annotation.</pattern>
+									<shadedPattern>zarrswt.lib.javax.annotation.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.jdom2.</pattern>
+									<shadedPattern>zarrswt.lib.org.jdom2.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>dev.zarr.</pattern>
+									<shadedPattern>zarrswt.lib.dev.zarr.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>com.beust.</pattern>
+									<shadedPattern>zarrswt.lib.com.beust.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.jspecify.</pattern>
+									<shadedPattern>zarrswt.lib.org.jspecify.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.slf4j.</pattern>
+									<shadedPattern>zarrswt.lib.org.slf4j.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.intellij.</pattern>
+									<shadedPattern>zarrswt.lib.org.intellij.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>org.jetbrains.</pattern>
+									<shadedPattern>zarrswt.lib.org.jetbrains.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>edu.ucar.</pattern>
+									<shadedPattern>zarrswt.lib.edu.ucar.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>uk.ac.</pattern>
+									<shadedPattern>zarrswt.lib.uk.ac.</shadedPattern>
+								</relocation>
+								<relocation>
+									<pattern>net.sf.</pattern>
+									<shadedPattern>zarrswt.lib.net.sf.</shadedPattern>
+								</relocation>
+							</relocations>
+							<transformers>
+								<transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+								<transformer implementation="org.apache.maven.plugins.shade.resource.ApacheNoticeResourceTransformer"/>
+							</transformers>
 						</configuration>
 					</execution>
 				</executions>

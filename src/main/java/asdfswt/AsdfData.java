@@ -381,7 +381,7 @@ abstract class AsdfData {
 			try {
 				return Bzip2.open(file);
 			} catch(NoClassDefFoundError e) {
-				throw new IOException("bzip2 needs Apache Commons Compress (commons-compress-*.jar in plugins/jars)");
+				throw new IOException("bzip2 needs Apache Commons Compress (missing in Zarr_Reader_SWT.jar)");
 			}
 		}
 

@@ -135,7 +135,7 @@ public class Asdf_Pyramid_Reader implements PlugIn {
 			if(file != null)
 				file.close();
 			IJ.showStatus("");
-			IJ.error(TITLE, "Can't open\n" + location + "\n \n" + (e instanceof NoClassDefFoundError ? "snakeyaml-*.jar is missing in plugins/jars" : e.getMessage() != null ? e.getMessage() : e));
+			IJ.error(TITLE, "Can't open\n" + location + "\n \n" + (e instanceof NoClassDefFoundError ? "a library is missing (" + e.getMessage() + ")" : e.getMessage() != null ? e.getMessage() : e));
 		}
 	}
 

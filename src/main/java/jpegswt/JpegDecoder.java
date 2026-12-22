@@ -428,6 +428,77 @@ public final class JpegDecoder {
 		return e;
 	}
 
+	/**
+	 * A preview in 1/8 of the size (ceil(width / 8) x ceil(height / 8)): the means of the 8 x 8
+	 * blocks (the DC coefficients) of one pass through the data (Huffman decoding only, no IDCT).
+	 * byte[] (gray) or int[] (RGB). Builds the index of the MCU rows if it is not built.
+	 */
+	public synchronized Object decodeDc() throws IOException {
+
+		boolean buildIndex = entries == null && ri == 0;
+		Entry[] e = buildIndex ? new Entry[mcusY] : null;
+		int[] rowsC = new int[nc];
+		byte[][] planes = new byte[nc][];
+		for(int c = 0; c < nc; c++) {
+			rowsC[c] = mcusY * vs[c];
+			planes[c] = new byte[blocksW[c] * rowsC[c]];
+		}
+		Scan s = new Scan(new Bytes(src, scanStart, 4 << 20));
+		int[] coef = new int[64];
+		for(int r = 0; r < mcusY; r++) {
+			if(buildIndex)
+				e[r] = s.entry();
+			for(int mx = 0; mx < mcusX; mx++) {
+				s.mcu();
+				for(int c = 0; c < nc; c++) {
+					int q0 = quant[tq[c]][0];
+					for(int by = 0; by < vs[c]; by++)
+						for(int bx = 0; bx < hs[c]; bx++) {
+							s.block(c, coef, false);
+							/* The mean of the block: DC * q / 8 + 128 */
+							int v = (int)Math.round(s.dc[c] * q0 / 8.0) + 128;
+							planes[c][(r * vs[c] + by) * blocksW[c] + mx * hs[c] + bx] = (byte)(v < 0 ? 0 : v > 255 ? 255 : v);
+						}
+				}
+			}
+			if((r & 15) == 0) {
+				IJ.showStatus("Reading the JPEG preview: row " + (long)r * mcuH + "/" + height);
+				IJ.showProgress(r, mcusY);
+			}
+		}
+		IJ.showProgress(1.0);
+		if(buildIndex)
+			entries = e;
+		int ow = (width + 7) / 8, oh = (height + 7) / 8;
+		/* The block of component c which covers the output pixel */
+		int[][] colOf = new int[nc][ow];
+		for(int c = 0; c < nc; c++)
+			for(int x = 0; x < ow; x++)
+				colOf[c][x] = Math.min(blocksW[c] - 1, x * hs[c] / maxH);
+		if(nc == 1) {
+			byte[] out = new byte[ow * oh];
+			for(int y = 0; y < oh; y++)
+				System.arraycopy(planes[0], y * blocksW[0], out, y * ow, ow);
+			return out;
+		}
+		int[] out = new int[ow * oh];
+		for(int y = 0; y < oh; y++) {
+			int p0 = Math.min(rowsC[0] - 1, y * vs[0] / maxV) * blocksW[0];
+			int p1 = Math.min(rowsC[1] - 1, y * vs[1] / maxV) * blocksW[1];
+			int p2 = Math.min(rowsC[2] - 1, y * vs[2] / maxV) * blocksW[2];
+			for(int x = 0; x < ow; x++) {
+				int a = planes[0][p0 + colOf[0][x]] & 255, b = planes[1][p1 + colOf[1][x]] & 255, d = planes[2][p2 + colOf[2][x]] & 255;
+				if(rgb)
+					out[y * ow + x] = 0xff000000 | a << 16 | b << 8 | d;
+				else {
+					int r = clamp(a + CR_R[d]), g = clamp(a + ((CB_G[b] + CR_G[d]) >> 16)), bl = clamp(a + CB_B[b]);
+					out[y * ow + x] = 0xff000000 | r << 16 | g << 8 | bl;
+				}
+			}
+		}
+		return out;
+	}
+
 	/* ---------------------------------------------------------------- decoding */
 	/**
 	 * Decodes the image rows of the MCU rows r0 - r1 (exclusive): byte[] (gray) or int[] (RGB),

@@ -1,5 +1,5 @@
 # Builds Zarr_Reader_SWT.jar against SWTImageJ (from source, branch develop: the pyramid API
-# ij.gui.ViewportProvider) and packages it with zarr-java and its libraries. A tag v<version> (the
+# ij.gui.ViewportProvider) with zarr-java and its libraries inside (packages renamed to zarrswt.lib.*). A tag v<version> (the
 # version of pom.xml) publishes a GitHub Release (marked as the latest release) with the zip:
 # git tag v0.1.0 && git push origin v0.1.0
 
@@ -70,16 +70,18 @@ jobs:
           if unzip -Z1 target/Zarr_Reader_SWT.jar | grep -E "^ij/"; then
             echo "::error::SWTImageJ classes in the jar"; exit 1
           fi
-          ls target/jars
-          test -f target/jars/zarr-java-*.jar
+          # The libraries are in the jar with renamed packages (no clash with other jars, e.g. Bio-Formats)
+          unzip -Z1 target/Zarr_Reader_SWT.jar | grep -q "^zarrswt/lib/dev/zarr/zarrjava/"
+          if unzip -Z1 target/Zarr_Reader_SWT.jar | grep -E "^(com/fasterxml|com/google|dev/zarr|ucar|org/apache)/"; then
+            echo "::error::library packages not renamed"; exit 1
+          fi
 
-      - name: The zip (plugins/ and plugins/jars/)
+      - name: The zip (plugins/)
         working-directory: swtimagej-zarr
         run: |
           VERSION=$(sed -n 's|^\t<version>\(.*\)</version>|\1|p' pom.xml | head -1)
-          mkdir -p dist/plugins/jars
+          mkdir -p dist/plugins
           cp target/Zarr_Reader_SWT.jar dist/plugins/
-          cp target/jars/*.jar dist/plugins/jars/
           cp LICENSE THIRD-PARTY-NOTICES.md README.md dist/
           cp -r licenses dist/
           (cd dist && zip -qr "../swtimagej-zarr-$VERSION.zip" .)
@@ -126,14 +128,13 @@ jobs:
           **Beta.** Needs an SWTImageJ with the pyramid API (branch \`$SWTIMAGEJ_REF\` of SWTImageJ, until it is released).
 
           **Installation:** unzip \`swtimagej-zarr-*.zip\` into the SWTImageJ folder (it contains
-          \`plugins/Zarr_Reader_SWT.jar\` and zarr-java with its libraries in \`plugins/jars\`) and restart SWTImageJ.
-          \`Zarr_Reader_SWT.jar\` alone opens and analyses slides and TIFF files; reading and writing Zarr
-          (also Save As OME-Zarr and Process Pyramid with Macro, which writes OME-Zarr) needs the libraries.
+          \`plugins/Zarr_Reader_SWT.jar\`) and restart SWTImageJ. zarr-java and its libraries are inside
+          the jar with renamed packages, so other jars in \`plugins/jars\` (e.g. Bio-Formats) don't interfere.
 
           **Formats:** OME-Zarr (v0.4, v0.5) and Zarr v2/v3 (folder, zip, URL); Aperio SVS, Hamamatsu NDPI
           (also > 4 GB), Philips TIFF, tiled TIFF/BigTIFF, OME-TIFF (first plane).
 
-          License of the plugin: EPL-2.0. The libraries in \`plugins/jars\` have permissive licenses
+          License of the plugin: EPL-2.0. The libraries in the jar have permissive licenses
           (MIT, Apache-2.0, BSD), see THIRD-PARTY-NOTICES.md.
           NOTES
           gh release create "$GITHUB_REF_NAME" dist/swtimagej-zarr-*.zip dist/target/Zarr_Reader_SWT.jar --repo "$GITHUB_REPOSITORY" \
